@@ -88,8 +88,14 @@ def iter_records(file_path: Path) -> Iterator[RawRecord]:
 
 
 def resolve_eprj3_path(path: str | Path) -> tuple[Path, Path]:
-    """Return `(project_root, eprj3_file)` from either a folder or `.eprj3` file path."""
-    p = Path(path).resolve()
+    """Return `(project_root, eprj3_file)` from either a folder or `.eprj3` file path.
+
+    Strips accidental surrounding quotes (e.g. from Windows Explorer 'Copy as path').
+    """
+    raw = str(path).strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
+        raw = raw[1:-1].strip()
+    p = Path(raw).resolve()
     if p.is_file() and p.suffix.lower() == ".eprj3":
         return p.parent, p
     if p.is_dir():

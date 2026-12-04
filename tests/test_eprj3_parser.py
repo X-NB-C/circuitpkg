@@ -76,6 +76,10 @@ class TestEprj3ParserAndSnapshot(unittest.TestCase):
             self.assertIn("VOUT_5V", rail_map)
             self.assertEqual(rail_map["VOUT_5V"].nominal_voltage, 5.0)
 
+            # Quoted Windows Explorer "Copy as path" string must also resolve cleanly
+            ir_quoted = parse_eprj3(f'"{eprj3}"')
+            self.assertEqual(ir_quoted.project_name, "mini_buck")
+
     def test_snapshot_and_rollback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

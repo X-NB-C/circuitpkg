@@ -172,7 +172,10 @@
             </label>
           </div>
           <label>目标 `.eprj3` 工程路径（可选：填了就可以直接安全预览或一键写入嘉立创EDA）</label>
-          <input type="text" id="cmp-target" placeholder="例如：C:/projects/my_board/my_board.eprj3（留空则只出方案）" />
+          <div class="row" style="margin-top:4px;">
+            <input type="text" id="cmp-target" placeholder="例如：C:/projects/my_board/my_board.eprj3（留空则只出方案）" style="flex:1;" />
+            <button class="btn secondary" onclick="browseInto('cmp-target')">📁 选择文件</button>
+          </div>
           <div class="row">
             <button class="btn" onclick="runCompose(false, true)">生成开源融合方案</button>
             <button class="btn secondary" onclick="runCompose(false, true, true)">安全预览（Dry-Run 位号重映射）</button>
@@ -195,7 +198,10 @@
             <label>选择本地积木仓中的成熟模块（.hwpm）</label>
             <select id="ins-pkg"></select>
             <label>目标 `.eprj3` 工程路径</label>
-            <input type="text" id="ins-target" placeholder="例如：C:/projects/my_target/my_target.eprj3" />
+            <div class="row" style="margin-top:4px;">
+              <input type="text" id="ins-target" placeholder="例如：C:/projects/my_target/my_target.eprj3" style="flex:1;" />
+              <button class="btn secondary" onclick="browseInto('ins-target')">📁 选择</button>
+            </div>
           </div>
           <div>
             <label>覆盖电气参数（逗号分隔，例如 `vin=12V, vout=3.3V`；留空按原参数）</label>
@@ -219,6 +225,7 @@
         <label>源开源 `.eprj3` 文件或工程目录路径</label>
         <div class="row" style="margin-top:4px;">
           <input type="text" id="mine-path" placeholder="例如：C:/projects/open_buck/open_buck.eprj3" style="flex:1;" />
+          <button class="btn secondary" onclick="browseInto('mine-path')">📁 选择文件</button>
           <button class="btn" onclick="scanModules()">扫描可挖模块</button>
         </div>
         <div id="mine-list" style="margin-top:14px;"></div>
@@ -243,6 +250,7 @@
         <label>输入任意 `.eprj3` 工程路径</label>
         <div class="row" style="margin-top:4px;">
           <input type="text" id="insp-path" placeholder="例如：C:/projects/open_buck/open_buck.eprj3" style="flex:1;" />
+          <button class="btn secondary" onclick="browseInto('insp-path')">📁 选择文件</button>
           <button class="btn" onclick="runInspect()">一键解析体检</button>
         </div>
         <div id="insp-stats" class="stats" style="margin-top:16px;"></div>
@@ -308,6 +316,15 @@
       document.querySelectorAll('nav.tabs button').forEach(b => b.classList.remove('active'));
       document.getElementById(id).classList.add('active');
       btn.classList.add('active');
+    }
+
+    async function browseInto(inputId) {
+      const res = await apiGet('/api/browse/eprj3');
+      if (res.ok && res.path) {
+        document.getElementById(inputId).value = res.path;
+      } else if (!res.ok) {
+        alert('打开文件选择器失败: ' + (res.error || ''));
+      }
     }
 
     async function apiGet(url) {

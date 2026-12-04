@@ -50,6 +50,24 @@ class CircuitPkgApi:
         self._dmm: Ut61ePlusDevice | None = None
         self._dmm_lock = threading.Lock()
 
+    def browse_eprj3_dialog(self) -> dict[str, Any]:
+        """Open a native OS file picker dialog for selecting a `.eprj3` project file."""
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            chosen = filedialog.askopenfilename(
+                title="选择嘉立创EDA 专业版 .eprj3 工程文件",
+                filetypes=[("嘉立创EDA 工程 (*.eprj3)", "*.eprj3"), ("所有文件", "*.*")],
+            )
+            root.destroy()
+            return {"ok": True, "path": chosen or ""}
+        except Exception as exc:
+            return {"ok": False, "path": "", "error": str(exc)}
+
     def hil_status(self) -> dict[str, Any]:
         return {
             "ok": True,
@@ -264,6 +282,9 @@ def make_handler(api: CircuitPkgApi) -> type[BaseHTTPRequestHandler]:
                     return
                 if self.path == "/api/hil/ut61e/read":
                     self._send_json(api.hil_read_ut61e())
+                    return
+                if self.path == "/api/browse/eprj3":
+                    self._send_json(api.browse_eprj3_dialog())
                     return
                 self._send_json({"ok": False, "error": f"Not found: {self.path}"}, status=HTTPStatus.NOT_FOUND)
             except Exception as exc:
