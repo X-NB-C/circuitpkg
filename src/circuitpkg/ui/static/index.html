@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CircuitPkg（芯积木）— 硬件模块移植与在环优化上位机</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --panel: #121a2a;
+      --panel2: #182338;
+      --border: #253452;
+      --text: #e6eefc;
+      --muted: #8ea2c8;
+      --accent: #38bdf8;
+      --accent2: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Microsoft YaHei", "PingFang SC", system-ui, -apple-system, sans-serif;
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 24px;
+      background: linear-gradient(90deg, #0f172a, #16223a);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: linear-gradient(135deg, #38bdf8, #2563eb);
+      display: grid; place-items: center; font-weight: 800; font-size: 16px; color: #06101f;
+    }
+    .brand h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
+    .brand small { color: var(--muted); font-size: 12px; }
+    .status-bar { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+    .pill {
+      padding: 5px 12px; border-radius: 999px; background: var(--panel2);
+      border: 1px solid var(--border); display: inline-flex; align-items: center; gap: 7px;
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--accent2); box-shadow: 0 0 8px var(--accent2); }
+    .dot.err { background: var(--danger); box-shadow: 0 0 8px var(--danger); }
+
+    nav.tabs {
+      display: flex; gap: 8px; padding: 12px 24px;
+      background: #0e1524; border-bottom: 1px solid var(--border); flex-wrap: wrap;
+    }
+    nav.tabs button {
+      background: var(--panel); color: var(--muted); border: 1px solid var(--border);
+      padding: 9px 16px; border-radius: 8px; cursor: pointer; font-size: 14px; font-weight: 600;
+      transition: all 0.15s;
+    }
+    nav.tabs button:hover { color: var(--text); border-color: var(--accent); }
+    nav.tabs button.active {
+      background: rgba(56, 189, 248, 0.14); color: var(--accent); border-color: var(--accent);
+    }
+
+    main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 60px; }
+    section.tab-panel { display: none; }
+    section.tab-panel.active { display: block; }
+
+    .grid-2 { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 18px; }
+    @media (max-width: 960px) { .grid-2 { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      padding: 18px; margin-bottom: 18px;
+    }
+    .card h2 { margin: 0 0 12px; font-size: 16px; color: #f8fafc; display: flex; align-items: center; justify-content: space-between; }
+    .card h3 { margin: 14px 0 8px; font-size: 14px; color: var(--accent); }
+
+    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 5px; }
+    input[type="text"], textarea, select {
+      width: 100%; background: #0a101d; color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+      font-size: 13px; font-family: inherit;
+    }
+    textarea { min-height: 78px; resize: vertical; }
+    input:focus, textarea:focus { outline: none; border-color: var(--accent); }
+
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+    .btn {
+      background: var(--accent); color: #061221; border: none; border-radius: 8px;
+      padding: 9px 16px; font-size: 13px; font-weight: 700; cursor: pointer;
+    }
+    .btn:hover { filter: brightness(1.08); }
+    .btn.secondary { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
+    .btn.success { background: var(--accent2); color: #052010; }
+    .btn.warn { background: var(--warn); color: #241400; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 14px; }
+    .stat {
+      background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+    }
+    .stat .k { font-size: 12px; color: var(--muted); }
+    .stat .v { font-size: 22px; font-weight: 800; margin-top: 4px; color: #f8fafc; font-family: var(--mono); }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; background: #0f172a; }
+
+    pre.code {
+      background: #080d17; border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px; overflow: auto; max-height: 440px; font-family: var(--mono);
+      font-size: 12px; color: #cbd5e1; white-space: pre-wrap;
+    }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700;
+      background: rgba(56,189,248,0.16); color: var(--accent); border: 1px solid rgba(56,189,248,0.35);
+    }
+    .badge.ok { background: rgba(34,197,94,0.15); color: var(--accent2); border-color: rgba(34,197,94,0.4); }
+    .badge.warn { background: rgba(245,158,11,0.15); color: var(--warn); border-color: rgba(245,158,11,0.4); }
+    .badge.err { background: rgba(239,68,68,0.15); color: var(--danger); border-color: rgba(239,68,68,0.4); }
+    .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+    .meter-box {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 12px;
+    }
+    .meter {
+      background: #070d17; border: 1px solid var(--border); border-radius: 10px; padding: 14px;
+    }
+    .meter .val { font-family: var(--mono); font-size: 28px; color: #22c55e; font-weight: 800; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="logo">CP</div>
+      <div>
+        <h1>CircuitPkg（芯积木）上位机工作台</h1>
+        <small>开源模块参数化移植 · 嘉立创EDA CLI 闭环 · 真实仪表在环（HIL）</small>
+      </div>
+    </div>
+    <div class="status-bar">
+      <span class="pill"><span id="eda-dot" class="dot"></span><span id="eda-status">检测嘉立创EDA中...</span></span>
+      <span class="pill"><span id="reg-count">积木仓: -</span></span>
+      <button class="btn secondary" onclick="refreshDoctor()">刷新状态</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="active" onclick="switchTab('tab-compose', this)">⚡ 一句话融合 & 剪切移植</button>
+    <button onclick="switchTab('tab-mine', this)">⛏️ 开源板挖矿 & 积木仓库</button>
+    <button onclick="switchTab('tab-inspect', this)">🔍 工程体检（.eprj3 解析）</button>
+    <button onclick="switchTab('tab-hil', this)">🔬 仪表在环（UT61E+ / 泰克）</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: COMPOSE & TRANSPLANT -->
+    <section id="tab-compose" class="tab-panel active">
+      <div class="grid-2">
+        <div class="card">
+          <h2>1. 说出你想实现的硬件功能</h2>
+          <label>自然语言需求（自动拆解子系统 → 检索成熟开源模块 → 自动串联电源轨）</label>
+          <textarea id="cmp-req">我要做一个5V输入，需要3.3V稳压的电源模块</textarea>
+          <div class="row">
+            <label style="margin:0; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" id="cmp-online" /> 同步检索立创开源广场公开参考链接
+            </label>
+          </div>
+          <label>目标 `.eprj3` 工程路径（可选：填了就可以直接安全预览或一键写入嘉立创EDA）</label>
+          <input type="text" id="cmp-target" placeholder="例如：C:/projects/my_board/my_board.eprj3（留空则只出方案）" />
+          <div class="row">
+            <button class="btn" onclick="runCompose(false, true)">生成开源融合方案</button>
+            <button class="btn secondary" onclick="runCompose(false, true, true)">安全预览（Dry-Run 位号重映射）</button>
+            <button class="btn success" onclick="runCompose(true, false, true)">一键剪切写入嘉立创EDA并校验</button>
+          </div>
+          <div class="hint">安全保障：任何写入前都会自动创建 `.eprj3` 原子快照，并执行逐脚网表核验 + `format validate` 门禁，失败自动回滚。</div>
+        </div>
+
+        <div class="card">
+          <h2>2. 推荐融合方案与电源树串联</h2>
+          <div id="cmp-summary" class="hint">点击左侧「生成开源融合方案」即可查看推荐成熟开源模块、得分理由与电源串联关系。</div>
+          <pre id="cmp-md" class="code" style="display:none;"></pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>单模块精准移植（手动选积木 + 改电压/端口）</h2>
+        <div class="grid-2">
+          <div>
+            <label>选择本地积木仓中的成熟模块（.hwpm）</label>
+            <select id="ins-pkg"></select>
+            <label>目标 `.eprj3` 工程路径</label>
+            <input type="text" id="ins-target" placeholder="例如：C:/projects/my_target/my_target.eprj3" />
+          </div>
+          <div>
+            <label>覆盖电气参数（逗号分隔，例如 `vin=12V, vout=3.3V`；留空按原参数）</label>
+            <input type="text" id="ins-params" placeholder="例如：vin=5V" />
+            <label>端口网络重映射（逗号分隔，例如 `5V=AUX_5V, 3V3=AUX_3V3`）</label>
+            <input type="text" id="ins-ports" value="5V=AUX_5V, 3V3=AUX_3V3" />
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn secondary" onclick="runSingleInstall(true)">安全预览（Dry-Run）</button>
+          <button class="btn success" onclick="runSingleInstall(false)">真机写入嘉立创EDA（含 PCB 相对落位）</button>
+        </div>
+        <pre id="ins-out" class="code" style="margin-top:12px; display:none;"></pre>
+      </div>
+    </section>
+
+    <!-- TAB 2: MINE & REGISTRY -->
+    <section id="tab-mine" class="tab-panel">
+      <div class="card">
+        <h2>从开源 `.eprj3` 工程自动挖掘成熟子电路</h2>
+        <label>源开源 `.eprj3` 文件或工程目录路径</label>
+        <div class="row" style="margin-top:4px;">
+          <input type="text" id="mine-path" placeholder="例如：C:/projects/open_buck/open_buck.eprj3" style="flex:1;" />
+          <button class="btn" onclick="scanModules()">扫描可挖模块</button>
+        </div>
+        <div id="mine-list" style="margin-top:14px;"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2>本地成熟开源积木仓（registry/index.json）</h2>
+          <div id="registry-list" class="hint">加载中...</div>
+        </div>
+        <div class="card">
+          <h2>《大神设计公式拆解卡》预览</h2>
+          <pre id="formula-preview" class="code">点击左侧任意积木的「查看公式卡」即可预览。</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: INSPECT -->
+    <section id="tab-inspect" class="tab-panel">
+      <div class="card">
+        <h2>`.eprj3` 工程深度体检</h2>
+        <label>输入任意 `.eprj3` 工程路径</label>
+        <div class="row" style="margin-top:4px;">
+          <input type="text" id="insp-path" placeholder="例如：C:/projects/open_buck/open_buck.eprj3" style="flex:1;" />
+          <button class="btn" onclick="runInspect()">一键解析体检</button>
+        </div>
+        <div id="insp-stats" class="stats" style="margin-top:16px;"></div>
+        <div id="insp-tables"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: HIL -->
+    <section id="tab-hil" class="tab-panel">
+      <div class="card">
+        <h2>真实仪表在环实验室（UT61E+ 万用表 · Tektronix SCPI 示波器 · Replay 回放）</h2>
+        <div class="meter-box">
+          <div class="meter">
+            <div style="color:var(--muted); font-size:12px;">UT61E+ 万用表（USB-HID）</div>
+            <div class="val">待接入真机</div>
+            <div class="hint">Milestone 3 将从零接入实时直流电压 / 电流 / 冷测对地阻值</div>
+          </div>
+          <div class="meter">
+            <div style="color:var(--muted); font-size:12px;">Tektronix 示波器（SCPI / PyVISA）</div>
+            <div class="val" style="color:var(--accent);">待接入真机</div>
+            <div class="hint">Milestone 3 将自动采集开关纹波 Vpp / 负载阶跃波形 CSV 并反哺 AI 改版</div>
+          </div>
+        </div>
+        <h3>已入库积木自动生成的实测清单（hil_testplan.json）</h3>
+        <pre id="hil-plan-preview" class="code">加载中...</pre>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let registryCache = [];
+
+    function switchTab(id, btn) {
+      document.querySelectorAll('section.tab-panel').forEach(s => s.classList.remove('active'));
+      document.querySelectorAll('nav.tabs button').forEach(b => b.classList.remove('active'));
+      document.getElementById(id).classList.add('active');
+      btn.classList.add('active');
+    }
+
+    async function apiGet(url) {
+      const r = await fetch(url);
+      return await r.json();
+    }
+    async function apiPost(url, data) {
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      return await r.json();
+    }
+
+    async function refreshDoctor() {
+      const d = await apiGet('/api/doctor');
+      const dot = document.getElementById('eda-dot');
+      const st = document.getElementById('eda-status');
+      if (d.connected) {
+        dot.className = 'dot ok';
+        st.textContent = `嘉立创EDA ${d.bridge_version || ''} 已连接 (${d.mode || ''})`;
+      } else if (d.cli_detected) {
+        dot.className = 'dot err';
+        st.textContent = '已检测到 lceda-pro，但客户端未打开';
+      } else {
+        dot.className = 'dot err';
+        st.textContent = '未检测到 lceda-pro CLI';
+      }
+    }
+
+    async function refreshRegistry() {
+      const data = await apiGet('/api/registry');
+      registryCache = data.modules || [];
+      document.getElementById('reg-count').textContent = `积木仓: ${registryCache.length} 个成熟模块`;
+
+      const sel = document.getElementById('ins-pkg');
+      sel.innerHTML = registryCache.map(m =>
+        `<option value="${m.abs_package_path}">${m.module_id} (${m.core_mpn} · ${m.module_type})</option>`
+      ).join('') || '<option value="">（积木仓为空，请先去挖矿入库）</option>';
+
+      const box = document.getElementById('registry-list');
+      if (!registryCache.length) {
+        box.innerHTML = '<div class="hint">暂无已入库积木，请先在上方扫描一个 `.eprj3` 工程并点击「挖取并入库」。</div>';
+        return;
+      }
+      box.innerHTML = `<table>
+        <thead><tr><th>模块 ID</th><th>类型</th><th>核心芯片</th><th>耐压/输出</th><th>操作</th></tr></thead>
+        <tbody>${registryCache.map((m, i) => `
+          <tr>
+            <td><code>${m.module_id}</code></td>
+            <td><span class="badge">${m.module_type}</span></td>
+            <td>${m.core_mpn} <small style="color:var(--muted)">${m.core_lcsc || ''}</small></td>
+            <td>${m.vin_max_v ?? '?'}V / ${m.vout_actual_v ?? '?'}V</td>
+            <td><button class="btn secondary" style="padding:4px 10px;font-size:12px;" onclick="showFormula(${i})">查看公式卡</button></td>
+          </tr>`).join('')}
+        </tbody></table>`;
+
+      showFormula(0);
+    }
+
+    function showFormula(idx) {
+      const m = registryCache[idx];
+      if (!m) return;
+      document.getElementById('formula-preview').textContent = m.formula_card_md || '暂无公式卡';
+      document.getElementById('hil-plan-preview').textContent = JSON.stringify(m.hil_testplan || {}, null, 2);
+    }
+
+    async function scanModules() {
+      const p = document.getElementById('mine-path').value.trim();
+      if (!p) return alert('请先输入源 `.eprj3` 工程路径！');
+      const box = document.getElementById('mine-list');
+      box.innerHTML = '<div class="hint">正在解析 `.eprj3` 并聚类子电路...</div>';
+      const res = await apiPost('/api/extract/list', { project_path: p });
+      if (!res.ok) { box.innerHTML = `<div class="badge err">解析失败: ${res.error}</div>`; return; }
+      const mods = res.modules || [];
+      box.innerHTML = `<div>已发现 <b>${mods.length}</b> 个功能核心（来自 <code>${res.project_name}</code>）：</div>
+        <table><thead><tr><th>位号</th><th>识别类型</th><th>芯片型号</th><th>立创 C 号</th><th>关联外围数</th><th>操作</th></tr></thead>
+        <tbody>${mods.map(m => `
+          <tr>
+            <td><b>${m.core_designator}</b></td>
+            <td><span class="badge">${m.module_type}</span></td>
+            <td>${m.mpn}</td>
+            <td>${m.lcsc_part || '-'}</td>
+            <td>${m.peripheral_count}</td>
+            <td><button class="btn success" style="padding:5px 12px;font-size:12px;" onclick="extractOne('${m.core_designator}')">挖取并入库</button></td>
+          </tr>`).join('')}
+        </tbody></table>`;
+    }
+
+    async function extractOne(designator) {
+      const p = document.getElementById('mine-path').value.trim();
+      const res = await apiPost('/api/extract/run', { project_path: p, module: designator });
+      if (!res.ok) return alert('提取失败: ' + res.error);
+      document.getElementById('formula-preview').textContent = res.formula_card_md;
+      document.getElementById('hil-plan-preview').textContent = JSON.stringify(res.hil_testplan || {}, null, 2);
+      await refreshRegistry();
+      alert(`已成功挖取 ${designator} 并存入本地积木仓！`);
+    }
+
+    async function runInspect() {
+      const p = document.getElementById('insp-path').value.trim();
+      if (!p) return alert('请输入 `.eprj3` 路径');
+      const res = await apiPost('/api/inspect', { project_path: p });
+      if (!res.ok) return alert('解析失败: ' + res.error);
+      const s = res.summary;
+      document.getElementById('insp-stats').innerHTML = `
+        <div class="stat"><div class="k">总器件数</div><div class="v">${s.total_components}</div></div>
+        <div class="stat"><div class="k">立创 C 号覆盖</div><div class="v">${s.components_with_lcsc}/${s.bom_components}</div></div>
+        <div class="stat"><div class="k">网络总数</div><div class="v">${s.total_nets}</div></div>
+        <div class="stat"><div class="k">电源轨数</div><div class="v">${(s.power_rails || []).length}</div></div>
+      `;
+      const railsHtml = `<h3>自动识别电源树</h3><table><thead><tr><th>网络名</th><th>类型</th><th>标称电压</th><th>挂接器件数</th></tr></thead><tbody>` +
+        (s.power_rails || []).map(r => `<tr><td><b>${r.net_name}</b></td><td>${r.kind}</td><td>${r.nominal_voltage ?? '?'} V</td><td>${r.connected_components.length}</td></tr>`).join('') +
+        `</tbody></table>`;
+      const icsHtml = `<h3>核心 IC 清单</h3><table><thead><tr><th>位号</th><th>型号</th><th>立创 C 号</th><th>库等级</th><th>封装</th><th>引脚数</th></tr></thead><tbody>` +
+        (s.ic_summary || []).map(ic => `<tr><td><b>${ic.designator}</b></td><td>${ic.mpn || '-'}</td><td>${ic.lcsc || '-'}</td><td><span class="badge ${String(ic.part_class||'').includes('Extended')?'warn':'ok'}">${ic.part_class || '-'}</span></td><td>${ic.footprint || '-'}</td><td>${ic.nets_count}</td></tr>`).join('') +
+        `</tbody></table>`;
+      document.getElementById('insp-tables').innerHTML = railsHtml + icsHtml;
+    }
+
+    function parseKv(text) {
+      const out = {};
+      (text || '').split(',').map(s => s.trim()).filter(Boolean).forEach(pair => {
+        const idx = pair.indexOf('=');
+        if (idx > 0) out[pair.slice(0, idx).trim()] = pair.slice(idx + 1).trim();
+      });
+      return out;
+    }
+
+    async function runCompose(apply, dryRun, requireTarget = false) {
+      const req = document.getElementById('cmp-req').value.trim();
+      const target = document.getElementById('cmp-target').value.trim();
+      const online = document.getElementById('cmp-online').checked;
+      if (!req) return alert('请先输入功能需求！');
+      if (requireTarget && !target) return alert('请填写目标 `.eprj3` 工程路径！');
+      if (apply && !confirm('确定要通过 lceda-pro 写入目标工程吗？（写入前会自动建立快照，验证失败自动回滚）')) return;
+
+      const sum = document.getElementById('cmp-summary');
+      const md = document.getElementById('cmp-md');
+      sum.textContent = apply ? '正在通过 lceda-pro 执行真机移植与门禁验收（约 20-40 秒）...' : '正在检索开源模块仓并生成融合方案...';
+      md.style.display = 'block';
+
+      const res = await apiPost('/api/compose', {
+        requirement: req,
+        online_oshwhub: online,
+        target_project: requireTarget ? target : null,
+        apply,
+        dry_run: dryRun,
+      });
+      if (!res.ok && !res.fusion_plan) {
+        sum.innerHTML = `<span class="badge err">失败: ${res.error}</span>`;
+        return;
+      }
+      const steps = (res.fusion_plan && res.fusion_plan.steps) || [];
+      const matched = steps.filter(s => s.status === 'matched').length;
+      sum.innerHTML = `<span class="badge ok">拆解 ${steps.length} 项子需求 · 命中 ${matched} 个成熟开源模块</span>` +
+        (res.execution ? ` <span class="badge ${res.execution.ok ? 'ok' : 'err'}">${res.execution.dry_run ? 'Dry-Run 预览完成' : (res.execution.ok ? '真机写入并验证通过！' : '写入异常已回滚')}</span>` : '');
+      md.textContent = (res.plan_markdown || '') + (res.execution ? '\n\n--- 执行详情 JSON ---\n' + JSON.stringify(res.execution, null, 2) : '');
+    }
+
+    async function runSingleInstall(dryRun) {
+      const pkg = document.getElementById('ins-pkg').value;
+      const target = document.getElementById('ins-target').value.trim();
+      if (!pkg || !target) return alert('请选择模块并填写目标 `.eprj3` 路径！');
+      if (!dryRun && !confirm('确定要真机写入该目标工程吗？（写入前会自动快照，逐脚核验失败自动回滚）')) return;
+
+      const out = document.getElementById('ins-out');
+      out.style.display = 'block';
+      out.textContent = dryRun ? '正在计算位号/网络重映射与安全红线...' : '正在通过 lceda-pro 真机写入原理图 + PCB 相对落位 + 门禁核验（约 20-40 秒）...';
+      const res = await apiPost('/api/install', {
+        package_path: pkg,
+        target_project: target,
+        param_overrides: parseKv(document.getElementById('ins-params').value),
+        port_overrides: parseKv(document.getElementById('ins-ports').value),
+        dry_run: dryRun,
+        sync_pcb: true,
+        headless: true,
+      });
+      out.textContent = JSON.stringify(res, null, 2);
+    }
+
+    refreshDoctor();
+    refreshRegistry();
+  </script>
+</body>
+</html>

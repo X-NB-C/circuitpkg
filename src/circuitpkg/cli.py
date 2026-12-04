@@ -26,6 +26,7 @@ from circuitpkg.registry.store import (
 )
 from circuitpkg.transplanter.calc import SafetyBoundError
 from circuitpkg.transplanter.injector import execute_transplant
+from circuitpkg.ui.server import start_ui_server
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -102,6 +103,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     bench_p = sub.add_parser("bench", help="在同一测试集上横向验证 10+ 家大模型厂商兼容性")
     bench_p.add_argument("--providers", default="all", help="逗号分隔的厂商列表，或 all")
+
+    ui_p = sub.add_parser("ui", help="启动本地可视化 Web 上位机工作台（无需记命令，点按钮即可操作）")
+    ui_p.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
+    ui_p.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
+    ui_p.add_argument("--no-browser", action="store_true", help="启动服务但不自动弹出浏览器")
 
     return parser
 
@@ -294,6 +300,14 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_compose(args)
     if args.command == "install":
         return cmd_install(args)
+    if args.command == "ui":
+        start_ui_server(
+            host=args.host,
+            port=args.port,
+            cli_path=args.cli_path,
+            open_browser=not args.no_browser,
+        )
+        return 0
 
     print(
         f"[CircuitPkg v{__version__}] `{args.command}` 命令骨架已就绪，将在对应开发阶段落地核心实现。",

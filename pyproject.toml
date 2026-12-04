@@ -25,3 +25,6 @@ circuitpkg = "circuitpkg.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"circuitpkg.ui" = ["static/*.html"]
