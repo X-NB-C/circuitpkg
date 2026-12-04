@@ -130,12 +130,13 @@ def parse_eprj3(path: str | Path) -> CircuitIR:
 
     by_unique_id: dict[str, ComponentIR] = {}
     symbol_pins: dict[str, dict[str, str]] = {}
+    device_meta: dict[str, dict[str, Any]] = {}
 
     for sf in sch_files:
-        _parse_schematic_file(Path(sf), ir, by_unique_id, symbol_pins)
+        _parse_schematic_file(Path(sf), ir, by_unique_id, symbol_pins, device_meta)
 
     for pf in pcb_files:
-        _parse_pcb_file(Path(pf), ir, by_unique_id, symbol_pins)
+        _parse_pcb_file(Path(pf), ir, by_unique_id, symbol_pins, device_meta)
 
     # Backfill pin names for all components using collected SYMBOL documents
     for comp in ir.components.values():
@@ -144,6 +145,20 @@ def parse_eprj3(path: str | Path) -> CircuitIR:
 
     ir.power_rails = _detect_power_rails(ir.nets)
     return ir
+
+
+def _collect_device_meta(records: list[RawRecord], device_meta: dict[str, dict[str, Any]]) -> None:
+    """Extract embedded `DEVICE` META attributes (used heavily by converted/legacy OSHWHub `.eprj3` projects)."""
+    for rec in records:
+        if rec.doc_type != "DEVICE" or not rec.doc_uuid or rec.is_tombstone or not rec.payload:
+            continue
+        if rec.record_type == "META":
+            attrs = dict(rec.payload.get("attributes") or {})
+            if rec.payload.get("title") and "DeviceTitle" not in attrs:
+                attrs["DeviceTitle"] = rec.payload.get("title")
+            if rec.payload.get("description") and not attrs.get("Description"):
+                attrs["Description"] = rec.payload.get("description")
+            device_meta[rec.doc_uuid] = attrs
 
 
 def _collect_symbol_pins(records: list[RawRecord], symbol_pins: dict[str, dict[str, str]]) -> None:
@@ -171,9 +186,11 @@ def _parse_schematic_file(
     ir: CircuitIR,
     by_unique_id: dict[str, ComponentIR],
     symbol_pins: dict[str, dict[str, str]],
+    device_meta: dict[str, dict[str, Any]],
 ) -> None:
     records = list(iter_records(esch_path))
     _collect_symbol_pins(records, symbol_pins)
+    _collect_device_meta(records, device_meta)
 
     raw_comps: dict[str, dict[str, Any]] = {}
     comp_attrs: dict[str, dict[str, Any]] = {}
@@ -190,7 +207,16 @@ def _parse_schematic_file(
                 comp_attrs.setdefault(str(pid), {})[str(key)] = rec.payload.get("value")
 
     for cid, payload in raw_comps.items():
-        attrs = comp_attrs.get(cid, {})
+        page_attrs = comp_attrs.get(cid, {})
+        dev_uuid = _clean_str(page_attrs.get("Device"))
+        # Merge embedded DEVICE metadata beneath page-level ATTR overrides
+        attrs: dict[str, Any] = {}
+        if dev_uuid and dev_uuid in device_meta:
+            attrs.update(device_meta[dev_uuid])
+        for k, v in page_attrs.items():
+            if v is not None and v != "":
+                attrs[k] = v
+
         designator = str(attrs.get("Designator") or "").strip()
         if not designator:
             continue
@@ -208,6 +234,7 @@ def _parse_schematic_file(
             or _clean_str(attrs.get("Capacitance"))
             or _clean_str(attrs.get("Inductance"))
         )
+        mpn = _clean_str(attrs.get("Manufacturer Part")) or _clean_str(attrs.get("DeviceTitle"))
         comp = ComponentIR(
             designator=designator,
             sch_id=cid,
@@ -219,10 +246,10 @@ def _parse_schematic_file(
             sch_rotation=_to_float(payload.get("rotation")),
             value=value,
             manufacturer=_clean_str(attrs.get("Manufacturer")),
-            manufacturer_part=_clean_str(attrs.get("Manufacturer Part")),
+            manufacturer_part=mpn,
             lcsc_part=_clean_str(attrs.get("Supplier Part")),
             jlcpcb_part_class=_clean_str(attrs.get("JLCPCB Part Class")),
-            footprint=_clean_str(attrs.get("Supplier Footprint")) or _clean_str(attrs.get("Footprint")),
+            footprint=_clean_str(attrs.get("Supplier Footprint")) or _clean_str(attrs.get("Footprint Name")) or _clean_str(attrs.get("Footprint")),
             datasheet=_clean_str(attrs.get("Datasheet")),
             description=_clean_str(attrs.get("LCSC Part Name")) or _clean_str(attrs.get("Description")),
             add_into_bom=add_bom,
@@ -249,9 +276,11 @@ def _parse_pcb_file(
     ir: CircuitIR,
     by_unique_id: dict[str, ComponentIR],
     symbol_pins: dict[str, dict[str, str]],
+    device_meta: dict[str, dict[str, Any]],
 ) -> None:
     records = list(iter_records(epcb_path))
     _collect_symbol_pins(records, symbol_pins)
+    _collect_device_meta(records, device_meta)
 
     pcb_comps: dict[str, dict[str, Any]] = {}
     pcb_attrs: dict[str, dict[str, Any]] = {}
@@ -333,11 +362,12 @@ def _detect_power_rails(nets: dict[str, list[str]]) -> list[PowerRailIR]:
 
 
 def _extract_voltage(net_name: str) -> float | None:
+    sign = -1.0 if net_name.strip().startswith("-") or net_name.upper().startswith("NEG_") else 1.0
     for pattern, parser in _POWER_VOLTAGE_PATTERNS:
         match = pattern.search(net_name)
         if match:
             try:
-                return parser(match)
+                return sign * parser(match)
             except ValueError:
                 continue
     if net_name.upper() in {"VBUS", "USB_5V"}:
