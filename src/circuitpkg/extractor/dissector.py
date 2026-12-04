@@ -70,8 +70,8 @@ def dissect_module(ir: CircuitIR, mod: ExtractedModule) -> DissectionReport:
     iout_max = parse_si_value(core.specs.get("Output Current"))
     vdrop_spec = parse_si_value(core.specs.get("Voltage Dropout"))
 
-    # Infer actual Vin / Vout from connected rails & pin names
-    vin_net, vout_net = _infer_vin_vout_nets(core, rail_voltages, ground_nets)
+    # Infer actual Vin / Vout from connected rails, pin names, and Buck output inductor
+    vin_net, vout_net = _infer_vin_vout_nets(core, mod, rail_voltages, ground_nets)
     vin_actual = rail_voltages.get(vin_net) if vin_net else None
     vout_actual = rail_voltages.get(vout_net) if vout_net else vout_spec
 
@@ -196,6 +196,7 @@ def dissect_module(ir: CircuitIR, mod: ExtractedModule) -> DissectionReport:
 
 def _infer_vin_vout_nets(
     core: ComponentIR,
+    mod: ExtractedModule,
     rail_voltages: dict[str, float],
     ground_nets: set[str],
 ) -> tuple[str | None, str | None]:
@@ -213,15 +214,29 @@ def _infer_vin_vout_nets(
         elif any(k in pname for k in ("VOUT", "OUT", "VO")):
             vout_net = net_name
 
-    # Fallback: pick highest voltage connected power rail as Vin and lower one as Vout
-    connected_rails = sorted(
-        [(rail_voltages[n], n) for n in set(core.nets.values()) if n in rail_voltages and n not in ground_nets],
+    # For Buck/Boost converters, regulated VOUT sits on the far side of power inductor L* (not directly on IC pins)
+    if vout_net is None:
+        for comp in mod.components:
+            if comp.designator.upper().startswith("L"):
+                for n in comp.nets.values():
+                    if n != vin_net and n not in ground_nets and n in rail_voltages:
+                        vout_net = n
+                        break
+            if vout_net is not None:
+                break
+
+    # Fallback: pick highest voltage power rail in module as Vin and lower power rail as Vout
+    module_rails = sorted(
+        [(rail_voltages[n], n) for n in set(mod.external_ports) if n in rail_voltages and n not in ground_nets],
         reverse=True,
     )
-    if vin_net is None and connected_rails:
-        vin_net = connected_rails[0][1]
-    if vout_net is None and len(connected_rails) >= 2:
-        vout_net = connected_rails[-1][1]
+    if vin_net is None and module_rails:
+        vin_net = module_rails[0][1]
+    if vout_net is None and len(module_rails) >= 2:
+        for _v, n in reversed(module_rails):
+            if n != vin_net:
+                vout_net = n
+                break
     return vin_net, vout_net
 
 
