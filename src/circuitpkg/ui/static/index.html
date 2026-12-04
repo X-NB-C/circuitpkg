@@ -253,19 +253,47 @@
     <!-- TAB 4: HIL -->
     <section id="tab-hil" class="tab-panel">
       <div class="card">
-        <h2>真实仪表在环实验室（UT61E+ 万用表 · Tektronix SCPI 示波器 · Replay 回放）</h2>
+        <h2>
+          <span>真实仪表在环实验室（UT61E+ 万用表 · Tektronix SCPI 示波器 · Replay 回放）</span>
+          <button class="btn secondary" onclick="refreshHilStatus()">重新扫描仪表</button>
+        </h2>
         <div class="meter-box">
           <div class="meter">
-            <div style="color:var(--muted); font-size:12px;">UT61E+ 万用表（USB-HID）</div>
-            <div class="val">待接入真机</div>
-            <div class="hint">Milestone 3 将从零接入实时直流电压 / 电流 / 冷测对地阻值</div>
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span style="color:var(--muted); font-size:12px;">UT61E+ 万用表（USB-HID 0x1A86:0xE429）</span>
+              <span id="dmm-badge" class="badge">检测中...</span>
+            </div>
+            <div id="dmm-val" class="val" style="margin-top:8px;">---</div>
+            <div id="dmm-meta" class="hint">模式: - ｜ 量程: -</div>
+            <div class="row">
+              <button class="btn" onclick="readDmmOnce()">单次读数</button>
+              <button id="btn-poll-dmm" class="btn success" onclick="toggleDmmPoll()">开启实时刷新 (0.5s)</button>
+            </div>
+            <div class="row" style="margin-top:10px;">
+              <input type="text" id="dmm-net-name" value="3V3" style="width:120px;" placeholder="测点网络名" />
+              <button class="btn secondary" onclick="recordCurrentDmm()">记录该测点读数</button>
+              <button class="btn warn" onclick="saveHilCapture()">保存实测包 JSON</button>
+            </div>
           </div>
+
           <div class="meter">
-            <div style="color:var(--muted); font-size:12px;">Tektronix 示波器（SCPI / PyVISA）</div>
-            <div class="val" style="color:var(--accent);">待接入真机</div>
-            <div class="hint">Milestone 3 将自动采集开关纹波 Vpp / 负载阶跃波形 CSV 并反哺 AI 改版</div>
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span style="color:var(--muted); font-size:12px;">Tektronix / SCPI 示波器（PyVISA）</span>
+              <span id="scope-badge" class="badge">检测中...</span>
+            </div>
+            <div id="scope-val" class="val" style="color:var(--accent); margin-top:8px;">待连接</div>
+            <div id="scope-meta" class="hint">插上示波器 USB / 网口后点击右上角「重新扫描仪表」</div>
+            <div class="row">
+              <select id="scope-res" style="flex:1;"><option value="">（未发现 USB/LAN SCPI 示波器）</option></select>
+              <select id="scope-ch" style="width:82px;"><option value="CH1">CH1</option><option value="CH2">CH2</option></select>
+              <button class="btn" onclick="captureScope()">采集纹波 Vpp</button>
+            </div>
           </div>
         </div>
+
+        <h3>本次实验台已记录测点</h3>
+        <div id="hil-log-table" class="hint">暂无记录。点击「记录该测点读数」或「采集纹波 Vpp」即可累积生成标准实测包，用于 AI 诊断与离线 Replay 复现。</div>
+
         <h3>已入库积木自动生成的实测清单（hil_testplan.json）</h3>
         <pre id="hil-plan-preview" class="code">加载中...</pre>
       </div>
@@ -462,8 +490,116 @@
       out.textContent = JSON.stringify(res, null, 2);
     }
 
+    let dmmPollTimer = null;
+    let lastDmmReading = null;
+    let recordedDmm = [];
+    let recordedScope = [];
+
+    async function refreshHilStatus() {
+      const res = await apiGet('/api/hil/status');
+      const dmmB = document.getElementById('dmm-badge');
+      if (res.ut61eplus && res.ut61eplus.detected) {
+        dmmB.className = 'badge ok';
+        dmmB.textContent = 'UT61E+ 已连接';
+        await readDmmOnce();
+      } else {
+        dmmB.className = 'badge warn';
+        dmmB.textContent = '未检测到 UT61E+';
+      }
+
+      const scB = document.getElementById('scope-badge');
+      const sel = document.getElementById('scope-res');
+      const insts = (res.scpi_scopes && res.scpi_scopes.instruments) || [];
+      if (insts.length > 0) {
+        scB.className = 'badge ok';
+        scB.textContent = `已发现 ${insts.length} 台 SCPI 示波器`;
+        sel.innerHTML = insts.map(i => `<option value="${i.resource}">${i.idn} (${i.resource})</option>`).join('');
+      } else {
+        scB.className = 'badge warn';
+        scB.textContent = '未检测到示波器';
+        sel.innerHTML = '<option value="">（未发现 USB/LAN SCPI 示波器）</option>';
+      }
+    }
+
+    async function readDmmOnce() {
+      const res = await apiGet('/api/hil/ut61e/read');
+      const valEl = document.getElementById('dmm-val');
+      const metaEl = document.getElementById('dmm-meta');
+      const bEl = document.getElementById('dmm-badge');
+      if (!res.ok || !res.reading) {
+        bEl.className = 'badge err';
+        bEl.textContent = '读取失败';
+        valEl.textContent = 'ERR';
+        metaEl.textContent = res.error || '未收到数据';
+        return;
+      }
+      const r = res.reading;
+      lastDmmReading = r;
+      bEl.className = 'badge ok';
+      bEl.textContent = `实时在线 · ${r.mode}`;
+      valEl.textContent = r.overload ? `OL ${r.unit}` : `${r.display_raw} ${r.unit}`;
+      metaEl.textContent = `模式: ${r.mode} ｜ 量程: ${r.range_label} ｜ 更新: ${new Date().toLocaleTimeString()}`;
+    }
+
+    function toggleDmmPoll() {
+      const btn = document.getElementById('btn-poll-dmm');
+      if (dmmPollTimer) {
+        clearInterval(dmmPollTimer);
+        dmmPollTimer = null;
+        btn.textContent = '开启实时刷新 (0.5s)';
+        btn.className = 'btn success';
+      } else {
+        readDmmOnce();
+        dmmPollTimer = setInterval(readDmmOnce, 500);
+        btn.textContent = '停止实时刷新';
+        btn.className = 'btn warn';
+      }
+    }
+
+    function recordCurrentDmm() {
+      if (!lastDmmReading) return alert('请先点「单次读数」拿到实时数值！');
+      const net = document.getElementById('dmm-net-name').value.trim() || 'NET';
+      recordedDmm.push({ net, ...lastDmmReading });
+      renderHilLogTable();
+    }
+
+    async function captureScope() {
+      const resName = document.getElementById('scope-res').value;
+      const ch = document.getElementById('scope-ch').value;
+      if (!resName) return alert('未检测到已连接的 SCPI 示波器，请先插好 USB/网口并点「重新扫描仪表」。');
+      const out = await apiPost('/api/hil/scope/capture', { resource: resName, channel: ch });
+      if (!out.ok) return alert('采集失败: ' + out.error);
+      const m = out.metrics;
+      document.getElementById('scope-val').textContent = m.vpp_mv != null ? `${m.vpp_mv} mVpp` : 'N/A';
+      document.getElementById('scope-meta').textContent = `均值: ${m.vmean_v ?? '-'}V ｜ 频率: ${m.freq_hz ?? '-'}Hz ｜ ${m.channel}`;
+      const net = document.getElementById('dmm-net-name').value.trim() || 'VOUT';
+      recordedScope.push({ net, ...m });
+      renderHilLogTable();
+    }
+
+    function renderHilLogTable() {
+      const box = document.getElementById('hil-log-table');
+      const rows = [
+        ...recordedDmm.map(r => `<tr><td><b>${r.net}</b></td><td>UT61E+ (${r.mode})</td><td>${r.display_raw} ${r.unit}</td><td>${r.range_label}</td></tr>`),
+        ...recordedScope.map(s => `<tr><td><b>${s.net}</b></td><td>SCPI (${s.channel})</td><td>${s.vpp_mv ?? '-'} mVpp</td><td>Mean ${s.vmean_v ?? '-'}V</td></tr>`),
+      ];
+      box.innerHTML = `<table><thead><tr><th>测点网络</th><th>仪表</th><th>实测值</th><th>量程/附加</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
+    }
+
+    async function saveHilCapture() {
+      if (!recordedDmm.length && !recordedScope.length) return alert('还没有记录任何测点，请先点「记录该测点读数」！');
+      const name = `hil_live_${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      const res = await apiPost('/api/hil/save', {
+        filename: name,
+        payload: { dmm_readings: recordedDmm, scope_metrics: recordedScope },
+      });
+      if (res.ok) alert('实测数据包已保存: ' + res.saved_path);
+      else alert('保存失败: ' + res.error);
+    }
+
     refreshDoctor();
     refreshRegistry();
+    refreshHilStatus();
   </script>
 </body>
 </html>

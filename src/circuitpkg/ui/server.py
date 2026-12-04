@@ -21,6 +21,8 @@ from circuitpkg.composer.planner import (
 from circuitpkg.eprj3.parser import parse_eprj3
 from circuitpkg.extractor.packager import build_hwpm_package
 from circuitpkg.extractor.subcircuit import list_modules
+from circuitpkg.hil.scpi_scope import capture_tektronix_metrics, list_scpi_scopes
+from circuitpkg.hil.ut61eplus import Ut61ePlusDevice, probe_ut61e_status
 from circuitpkg.registry.store import load_registry, register_hwpm_package
 from circuitpkg.transplanter.calc import SafetyBoundError
 from circuitpkg.transplanter.injector import execute_transplant
@@ -45,6 +47,47 @@ class CircuitPkgApi:
         self.registry_dir = self.root / "registry"
         self.packages_dir = self.root / "packages"
         self.cli_path = cli_path
+        self._dmm: Ut61ePlusDevice | None = None
+        self._dmm_lock = threading.Lock()
+
+    def hil_status(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "ut61eplus": probe_ut61e_status(),
+            "scpi_scopes": list_scpi_scopes(),
+        }
+
+    def hil_read_ut61e(self) -> dict[str, Any]:
+        with self._dmm_lock:
+            if self._dmm is None:
+                self._dmm = Ut61ePlusDevice()
+            reading = self._dmm.poll_once(timeout_sec=2.0)
+            if reading is None:
+                # Reset handle once in case the meter was replugged
+                self._dmm.close()
+                self._dmm = Ut61ePlusDevice()
+                reading = self._dmm.poll_once(timeout_sec=2.0)
+            if reading is None:
+                return {
+                    "ok": False,
+                    "connected": False,
+                    "error": "未收到 UT61E+ 数据帧。请确认：1) 万用表已开机并接好 USB 线；2) 已关闭官方或其它占用万用表的上位机软件。",
+                }
+            return {"ok": True, "connected": True, "reading": reading.to_dict()}
+
+    def hil_capture_scope(self, resource_name: str, channel: str = "CH1") -> dict[str, Any]:
+        metrics = capture_tektronix_metrics(resource_name, channel=channel)
+        return {"ok": True, "metrics": metrics.to_dict()}
+
+    def hil_save_capture(self, filename: str, payload: dict[str, Any]) -> dict[str, Any]:
+        safe_name = "".join(ch if ch.isalnum() or ch in ("_", "-", ".") else "_" for ch in filename)
+        if not safe_name.endswith(".json"):
+            safe_name += ".json"
+        out_dir = self.root / "tmp" / "hil_captures"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_file = out_dir / safe_name
+        out_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"ok": True, "saved_path": str(out_file)}
 
     def doctor(self) -> dict[str, Any]:
         det = detect_lceda_cli(self.cli_path)
@@ -216,6 +259,12 @@ def make_handler(api: CircuitPkgApi) -> type[BaseHTTPRequestHandler]:
                 if self.path == "/api/registry":
                     self._send_json(api.get_registry())
                     return
+                if self.path == "/api/hil/status":
+                    self._send_json(api.hil_status())
+                    return
+                if self.path == "/api/hil/ut61e/read":
+                    self._send_json(api.hil_read_ut61e())
+                    return
                 self._send_json({"ok": False, "error": f"Not found: {self.path}"}, status=HTTPStatus.NOT_FOUND)
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -261,6 +310,22 @@ def make_handler(api: CircuitPkgApi) -> type[BaseHTTPRequestHandler]:
                             dry_run=bool(body.get("dry_run", True)),
                             sync_pcb=bool(body.get("sync_pcb", True)),
                             headless=bool(body.get("headless", True)),
+                        )
+                    )
+                    return
+                if self.path == "/api/hil/scope/capture":
+                    self._send_json(
+                        api.hil_capture_scope(
+                            resource_name=str(body.get("resource") or ""),
+                            channel=str(body.get("channel") or "CH1"),
+                        )
+                    )
+                    return
+                if self.path == "/api/hil/save":
+                    self._send_json(
+                        api.hil_save_capture(
+                            filename=str(body.get("filename") or "hil_capture.json"),
+                            payload=body.get("payload") or {},
                         )
                     )
                     return
