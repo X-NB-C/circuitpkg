@@ -10,9 +10,20 @@ from pathlib import Path
 
 from circuitpkg import __version__
 from circuitpkg.cli_bridge.client import EasyEdaCliClient, detect_lceda_cli
+from circuitpkg.composer.planner import (
+    compose_fusion_plan,
+    execute_fusion_plan,
+    render_fusion_plan_markdown,
+)
 from circuitpkg.eprj3.parser import parse_eprj3
 from circuitpkg.extractor.packager import build_hwpm_package
 from circuitpkg.extractor.subcircuit import list_modules
+from circuitpkg.registry.oshwhub import search_oshwhub_public
+from circuitpkg.registry.store import (
+    register_eprj3_project,
+    register_hwpm_package,
+    search_registry,
+)
 from circuitpkg.transplanter.calc import SafetyBoundError
 from circuitpkg.transplanter.injector import execute_transplant
 
@@ -38,6 +49,33 @@ def build_parser() -> argparse.ArgumentParser:
     ext_p.add_argument("--list", action="store_true", help="列出该工程中所有可提取的功能子模块候选")
     ext_p.add_argument("--module", default=None, help="目标提取子模块位号或关键字（如 U4 / buck / ldo）")
     ext_p.add_argument("--out", type=Path, default=None, help="输出 .hwpm 模块包目录")
+
+    reg_p = sub.add_parser("register", help="将开源 .eprj3 工程或已有 .hwpm 模块包收入本地开源模块注册表")
+    reg_p.add_argument("source", type=Path, help="开源 .eprj3 工程路径或 .hwpm 目录路径")
+    reg_p.add_argument("--registry", type=Path, default=Path("registry"), help="本地注册表目录（默认 ./registry）")
+    reg_p.add_argument("--packages-dir", type=Path, default=Path("packages"), help=".hwpm 存放根目录（默认 ./packages）")
+    reg_p.add_argument("--source-url", default=None, help="立创开源广场原链接（用于署名溯源）")
+    reg_p.add_argument("--author", default=None, help="原作者名称")
+    reg_p.add_argument("--license", dest="license_name", default=None, help="开源协议（如 MIT / CC-BY-SA）")
+    reg_p.add_argument("--only", action="append", default=[], help="仅提取指定位号或类型（可重复）")
+
+    src_p = sub.add_parser("search", help="按电气规格或关键词检索本地成熟开源模块仓（可选联动开源广场公开搜索）")
+    src_p.add_argument("--registry", type=Path, default=Path("registry"), help="本地注册表目录（默认 ./registry）")
+    src_p.add_argument("--type", dest="module_type", default=None, help="模块类型（buck_converter / ldo_regulator / usb_c_or_charger / mcu_core 等）")
+    src_p.add_argument("--vin", type=float, default=None, help="最小输入耐压要求（V）")
+    src_p.add_argument("--vout", type=float, default=None, help="目标输出电压（V）")
+    src_p.add_argument("--iout", type=float, default=None, help="最小输出电流要求（A）")
+    src_p.add_argument("--query", default=None, help="关键词搜索（芯片型号/立创C号/标签）")
+    src_p.add_argument("--online", action="store_true", help="同时执行立创开源广场公开只读关键词检索")
+
+    cmp_p = sub.add_parser("compose", help="根据自然语言功能需求检索开源模块、生成融合方案并可选一键批量剪切移植")
+    cmp_p.add_argument("requirement", help="自然语言硬件功能需求（如：24V输入，需要5V/3A降压和3.3V稳压，带Type-C接口）")
+    cmp_p.add_argument("--registry", type=Path, default=Path("registry"), help="本地注册表目录（默认 ./registry）")
+    cmp_p.add_argument("--into", type=Path, default=None, help="目标 .eprj3 工程路径（与 --apply 或 --dry-run 配合执行移植）")
+    cmp_p.add_argument("--online", action="store_true", help="附加立创开源广场公开项目参考链接")
+    cmp_p.add_argument("--apply", action="store_true", help="自动调用移植引擎将匹配模块批量写入目标 .eprj3 并过门禁")
+    cmp_p.add_argument("--dry-run", action="store_true", help="仅预览多模块融合方案与移植计划，不写入磁盘")
+    cmp_p.add_argument("--markdown-out", type=Path, default=None, help="将《开源融合架构方案书》保存为 Markdown 文件")
 
     ins_p = sub.add_parser("install", help="按新电气规格重算阻容并无损移植 .hwpm 到目标 .eprj3")
     ins_p.add_argument("package", type=Path, help=".hwpm 模块包路径")
@@ -134,6 +172,74 @@ def cmd_extract(project: Path, list_only: bool, module: str | None, out_dir: Pat
     return 0
 
 
+def cmd_register(args: argparse.Namespace) -> int:
+    src = args.source.resolve()
+    if (src / "manifest.json").exists():
+        entry = register_hwpm_package(
+            package_dir=src,
+            registry_dir=args.registry,
+            source_url=args.source_url,
+            author=args.author,
+            license_name=args.license_name,
+        )
+        print(json.dumps({"registered": 1, "entries": [entry.to_dict()]}, ensure_ascii=False, indent=2))
+        return 0
+
+    entries = register_eprj3_project(
+        eprj3_path=src,
+        registry_dir=args.registry,
+        packages_root=args.packages_dir,
+        source_url=args.source_url,
+        author=args.author,
+        license_name=args.license_name,
+        module_filter=args.only or None,
+    )
+    print(json.dumps({"registered": len(entries), "entries": [e.to_dict() for e in entries]}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    local_matches = search_registry(
+        registry_dir=args.registry,
+        module_type=args.module_type,
+        min_vin_v=args.vin,
+        target_vout_v=args.vout,
+        min_iout_a=args.iout,
+        query=args.query,
+    )
+    out: dict[str, object] = {"local_matches": local_matches}
+    if args.online and (args.query or args.module_type):
+        out["oshwhub_public"] = search_oshwhub_public(args.query or args.module_type, limit=5)
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_compose(args: argparse.Namespace) -> int:
+    plan = compose_fusion_plan(
+        requirement_text=args.requirement,
+        registry_dir=args.registry,
+        online_oshwhub=args.online,
+    )
+    if args.markdown_out:
+        args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        args.markdown_out.write_text(render_fusion_plan_markdown(plan), encoding="utf-8")
+
+    output: dict[str, object] = {"fusion_plan": plan.to_dict()}
+    if args.into and (args.apply or args.dry_run):
+        exec_res = execute_fusion_plan(
+            plan=plan,
+            target_project=args.into,
+            dry_run=args.dry_run or not args.apply,
+            cli_path=args.cli_path,
+        )
+        output["execution"] = exec_res
+        print(json.dumps(output, ensure_ascii=False, indent=2))
+        return 0 if exec_res.get("ok") else 1
+
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_install(args: argparse.Namespace) -> int:
     try:
         param_overrides = _parse_kv_list(args.param, "--param")
@@ -180,6 +286,12 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_inspect(args.project, args.validate, args.cli_path)
     if args.command == "extract":
         return cmd_extract(args.project, args.list, args.module, args.out)
+    if args.command == "register":
+        return cmd_register(args)
+    if args.command == "search":
+        return cmd_search(args)
+    if args.command == "compose":
+        return cmd_compose(args)
     if args.command == "install":
         return cmd_install(args)
 
