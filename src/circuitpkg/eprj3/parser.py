@@ -1,0 +1,308 @@
+"""Zero-dependency parser for EasyEDA Pro `.eprj3` folder-based projects."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Iterator
+
+from circuitpkg.eprj3.models import (
+    CircuitIR,
+    ComponentIR,
+    PcbPlacementIR,
+    PowerRailIR,
+    RawRecord,
+)
+
+_SPEC_KEYS = {
+    "Voltage - Supply",
+    "Output Voltage",
+    "Output Current",
+    "Voltage Dropout",
+    "Operating Temperature",
+    "Interface",
+    "CPU Core",
+    "CPU Maximum Speed",
+    "Power Supply Rejection Ratio (PSRR)",
+    "Resistance",
+    "Capacitance",
+    "Voltage Rated",
+    "Inductance",
+    "Current Rating",
+    "Tolerance",
+    "Power(Watts)",
+}
+
+_GROUND_PATTERNS = re.compile(r"^(A?D?P?GND\d*|VSS\d*|PGND\d*|AGND\d*|DGND\d*|COM|0V)$", re.IGNORECASE)
+_POWER_VOLTAGE_PATTERNS = [
+    (re.compile(r"(?:^|[^A-Z0-9])(\d+)V(\d+)(?:[^A-Z0-9]|$)", re.IGNORECASE), lambda m: float(f"{m.group(1)}.{m.group(2)}")),
+    (re.compile(r"(?:^|[^A-Z0-9])(\d+(?:\.\d+)?)V(?:[^A-Z0-9]|$)", re.IGNORECASE), lambda m: float(m.group(1))),
+]
+_POWER_KEYWORDS = re.compile(r"^(VBUS|VIN|VCC|VDD|VDDA|VBAT|VSYS|VOUT|VREG|PWR|\+\d|-\d)", re.IGNORECASE)
+
+
+def iter_records(file_path: Path) -> Iterator[RawRecord]:
+    """Stream pipe-delimited EasyEDA Pro `.esch2` / `.epcb2` / `.epan2` records."""
+    cur_doc: str | None = None
+    text = file_path.read_text(encoding="utf-8", errors="replace")
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split("||", 1)
+        try:
+            head = json.loads(parts[0])
+        except json.JSONDecodeError:
+            continue
+
+        payload_raw = parts[1].rstrip("|") if len(parts) > 1 else ""
+        is_tombstone = payload_raw == ""
+        payload: dict[str, Any] | None = None
+        if not is_tombstone:
+            try:
+                parsed = json.loads(payload_raw)
+                if isinstance(parsed, dict):
+                    payload = parsed
+            except json.JSONDecodeError:
+                continue
+
+        rec_type = str(head.get("type", ""))
+        if rec_type == "DOCHEAD" and payload:
+            cur_doc = payload.get("docType")
+
+        yield RawRecord(
+            line_no=line_no,
+            doc_type=cur_doc,
+            record_type=rec_type,
+            record_id=head.get("id"),
+            ticket=head.get("ticket"),
+            payload=payload,
+            is_tombstone=is_tombstone,
+        )
+
+
+def resolve_eprj3_path(path: str | Path) -> tuple[Path, Path]:
+    """Return `(project_root, eprj3_file)` from either a folder or `.eprj3` file path."""
+    p = Path(path).resolve()
+    if p.is_file() and p.suffix.lower() == ".eprj3":
+        return p.parent, p
+    if p.is_dir():
+        matches = sorted(p.glob("*.eprj3"))
+        if not matches:
+            raise FileNotFoundError(f"目录中未找到 `.eprj3` 工程索引文件: {p}")
+        return p, matches[0]
+    raise FileNotFoundError(f"无效的 `.eprj3` 工程路径: {p}")
+
+
+def parse_eprj3(path: str | Path) -> CircuitIR:
+    """Parse an `.eprj3` folder project into a unified `CircuitIR`."""
+    project_root, eprj3_file = resolve_eprj3_path(path)
+    meta = json.loads(eprj3_file.read_text(encoding="utf-8"))
+
+    sch_files = sorted(str(f) for f in (project_root / "sch").rglob("*.esch2")) if (project_root / "sch").exists() else []
+    pcb_files = sorted(str(f) for f in (project_root / "pcb").rglob("*.epcb2")) if (project_root / "pcb").exists() else []
+
+    ir = CircuitIR(
+        project_name=str(meta.get("name") or project_root.name),
+        project_root=str(project_root),
+        eprj3_file=str(eprj3_file),
+        description=str(meta.get("content") or ""),
+        schematic_files=sch_files,
+        pcb_files=pcb_files,
+    )
+
+    # Guardrail warning for non-ASCII / spaces in path per official cli-for-ai.md
+    if not str(project_root).isascii() or " " in str(project_root):
+        ir.warnings.append(
+            f"工程路径包含中文或空格（{project_root}），`lceda-pro` CLI 写入操作建议移至纯英文无空格短路径。"
+        )
+
+    by_unique_id: dict[str, ComponentIR] = {}
+
+    for sf in sch_files:
+        _parse_schematic_file(Path(sf), ir, by_unique_id)
+
+    for pf in pcb_files:
+        _parse_pcb_file(Path(pf), ir, by_unique_id)
+
+    ir.power_rails = _detect_power_rails(ir.nets)
+    return ir
+
+
+def _parse_schematic_file(
+    esch_path: Path,
+    ir: CircuitIR,
+    by_unique_id: dict[str, ComponentIR],
+) -> None:
+    raw_comps: dict[str, dict[str, Any]] = {}
+    comp_attrs: dict[str, dict[str, Any]] = {}
+
+    for rec in iter_records(esch_path):
+        if rec.doc_type != "SCH_PAGE" or rec.is_tombstone or not rec.payload:
+            continue
+        if rec.record_type == "COMPONENT" and rec.record_id:
+            raw_comps[rec.record_id] = rec.payload
+        elif rec.record_type == "ATTR":
+            pid = rec.payload.get("parentId")
+            key = rec.payload.get("key")
+            if pid and key:
+                comp_attrs.setdefault(str(pid), {})[str(key)] = rec.payload.get("value")
+
+    for cid, payload in raw_comps.items():
+        attrs = comp_attrs.get(cid, {})
+        designator = str(attrs.get("Designator") or "").strip()
+        if not designator:
+            continue
+        # Skip drawing frame symbols (A4 sheet borders)
+        dev_name_raw = str((payload.get("attrs") or {}).get("DeviceName") or "")
+        if "Drawing-Symbol" in dev_name_raw or designator.startswith("Drawing"):
+            continue
+
+        add_bom = str(attrs.get("Add into BOM") or "yes").lower() != "no"
+        specs = {k: str(v) for k, v in attrs.items() if k in _SPEC_KEYS and v not in (None, "", "-")}
+
+        value = _clean_str(attrs.get("Value")) or _clean_str(attrs.get("Resistance")) or _clean_str(attrs.get("Capacitance"))
+        comp = ComponentIR(
+            designator=designator,
+            sch_id=cid,
+            unique_id=_clean_str(attrs.get("Unique ID")),
+            sheet_file=str(esch_path),
+            sch_x=_to_float(payload.get("x")),
+            sch_y=_to_float(payload.get("y")),
+            sch_rotation=_to_float(payload.get("rotation")),
+            value=value,
+            manufacturer=_clean_str(attrs.get("Manufacturer")),
+            manufacturer_part=_clean_str(attrs.get("Manufacturer Part")),
+            lcsc_part=_clean_str(attrs.get("Supplier Part")),
+            jlcpcb_part_class=_clean_str(attrs.get("JLCPCB Part Class")),
+            footprint=_clean_str(attrs.get("Supplier Footprint")) or _clean_str(attrs.get("Footprint")),
+            datasheet=_clean_str(attrs.get("Datasheet")),
+            description=_clean_str(attrs.get("LCSC Part Name")) or _clean_str(attrs.get("Description")),
+            add_into_bom=add_bom,
+            specs=specs,
+        )
+
+        # Merge multi-part schematic components cleanly by designator
+        if designator in ir.components:
+            existing = ir.components[designator]
+            if not existing.lcsc_part and comp.lcsc_part:
+                existing.lcsc_part = comp.lcsc_part
+            existing.specs.update(comp.specs)
+        else:
+            ir.components[designator] = comp
+            if comp.unique_id:
+                by_unique_id[comp.unique_id] = comp
+
+
+def _parse_pcb_file(
+    epcb_path: Path,
+    ir: CircuitIR,
+    by_unique_id: dict[str, ComponentIR],
+) -> None:
+    pcb_comps: dict[str, dict[str, Any]] = {}
+    pcb_attrs: dict[str, dict[str, Any]] = {}
+    pad_nets: dict[str, dict[str, str]] = {}
+
+    for rec in iter_records(epcb_path):
+        if rec.doc_type != "PCB" or rec.is_tombstone or not rec.payload:
+            continue
+        if rec.record_type == "COMPONENT" and rec.record_id:
+            pcb_comps[rec.record_id] = rec.payload
+        elif rec.record_type == "ATTR":
+            pid = rec.payload.get("parentId")
+            key = rec.payload.get("key")
+            if pid and key:
+                pcb_attrs.setdefault(str(pid), {})[str(key)] = rec.payload.get("value")
+        elif rec.record_type == "PAD_NET" and rec.record_id:
+            try:
+                key_arr = json.loads(rec.record_id)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(key_arr, list) and len(key_arr) >= 3:
+                comp_pcb_id = str(key_arr[1])
+                pad_num = str(key_arr[2])
+                net_name = str(rec.payload.get("padNet") or "").strip()
+                if net_name:
+                    pad_nets.setdefault(comp_pcb_id, {})[pad_num] = net_name
+
+    for pcb_id, payload in pcb_comps.items():
+        attrs = pcb_attrs.get(pcb_id, {})
+        inline_attrs = payload.get("attrs") or {}
+        designator = _clean_str(attrs.get("Designator"))
+        unique_id = _clean_str(inline_attrs.get("Unique ID"))
+
+        comp = (by_unique_id.get(unique_id) if unique_id else None) or (
+            ir.components.get(designator) if designator else None
+        )
+        if comp is None:
+            if not designator:
+                continue
+            comp = ComponentIR(
+                designator=designator,
+                unique_id=unique_id,
+                add_into_bom=False,
+            )
+            ir.components[designator] = comp
+
+        comp_pad_nets = pad_nets.get(pcb_id, {})
+        comp.pcb = PcbPlacementIR(
+            pcb_file=str(epcb_path),
+            pcb_id=pcb_id,
+            x=_to_float(payload.get("x")) or 0.0,
+            y=_to_float(payload.get("y")) or 0.0,
+            angle=_to_float(payload.get("angle")) or 0.0,
+            layer_id=int(payload.get("layerId") or 1),
+            pad_nets=comp_pad_nets,
+        )
+
+        for pad_num, net_name in comp_pad_nets.items():
+            pin_ref = f"{comp.designator}.{pad_num}"
+            net_list = ir.nets.setdefault(net_name, [])
+            if pin_ref not in net_list:
+                net_list.append(pin_ref)
+
+
+def _detect_power_rails(nets: dict[str, list[str]]) -> list[PowerRailIR]:
+    rails: list[PowerRailIR] = []
+    for net_name, pins in sorted(nets.items()):
+        comps = sorted({p.split(".", 1)[0] for p in pins})
+        if _GROUND_PATTERNS.match(net_name):
+            rails.append(PowerRailIR(net_name=net_name, kind="ground", nominal_voltage=0.0, connected_components=comps))
+            continue
+
+        voltage = _extract_voltage(net_name)
+        if voltage is not None or _POWER_KEYWORDS.match(net_name):
+            rails.append(
+                PowerRailIR(net_name=net_name, kind="power", nominal_voltage=voltage, connected_components=comps)
+            )
+    return rails
+
+
+def _extract_voltage(net_name: str) -> float | None:
+    for pattern, parser in _POWER_VOLTAGE_PATTERNS:
+        match = pattern.search(net_name)
+        if match:
+            try:
+                return parser(match)
+            except ValueError:
+                continue
+    if net_name.upper() in {"VBUS", "USB_5V"}:
+        return 5.0
+    return None
+
+
+def _clean_str(val: Any) -> str | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    return s if s and s != "-" else None
+
+
+def _to_float(val: Any) -> float | None:
+    if val is None:
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None

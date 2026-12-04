@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & local env (NEVER commit API keys!)
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+
+# Temporary runtime snapshots & local logs
+.circuitpkg_snapshots/
+tmp/
+*.log
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

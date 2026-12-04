@@ -1,0 +1,118 @@
+"""CircuitPkg command-line interface."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from circuitpkg import __version__
+from circuitpkg.cli_bridge.client import EasyEdaCliClient, detect_lceda_cli
+from circuitpkg.eprj3.parser import parse_eprj3
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="circuitpkg",
+        description="CircuitPkg（芯积木）— 嘉立创EDA 开源模块参数化移植与真实仪表在环（HIL）优化 AI Agent",
+    )
+    parser.add_argument("--version", action="version", version=f"circuitpkg {__version__}")
+    parser.add_argument("--cli-path", default=None, help="手动指定 lceda-pro / easyeda-pro 路径")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("doctor", help="探测本机嘉立创EDA CLI 安装状态、运行模式与桥接连通性")
+
+    insp_p = sub.add_parser("inspect", help="解析 .eprj3 工程并输出器件、立创料号、网表与电源树摘要")
+    insp_p.add_argument("project", type=Path, help=".eprj3 文件或工程目录路径")
+    insp_p.add_argument("--validate", action="store_true", help="同时调用 lceda-pro format validate 校验源码完整性")
+
+    ext_p = sub.add_parser("extract", help="从开源 .eprj3 中挖掘子模块并反推设计公式（生成 .hwpm）")
+    ext_p.add_argument("project", type=Path, help="源开源 .eprj3 路径")
+    ext_p.add_argument("--module", required=True, help="目标提取子模块名称或关键字")
+    ext_p.add_argument("--out", type=Path, required=True, help="输出 .hwpm 模块包目录")
+
+    ins_p = sub.add_parser("install", help="按新电气规格重算阻容并无损移植 .hwpm 到目标 .eprj3")
+    ins_p.add_argument("package", type=Path, help=".hwpm 模块包路径")
+    ins_p.add_argument("--into", type=Path, required=True, help="目标 .eprj3 工程路径")
+    ins_p.add_argument("--param", action="append", default=[], help="覆盖参数（如 --param vin=24V --param vout=3.3V）")
+    ins_p.add_argument("--dry-run", action="store_true", help="仅预览重算结果与变更计划，不写入磁盘")
+    ins_p.add_argument("--verify", action="store_true", help="写入后通过 lceda-pro 自动复跑 ERC/DRC")
+
+    ver_p = sub.add_parser("verify", help="通过真机仪表（UT61E+ / Tektronix SCPI）或 Replay 录制包采集实测数据")
+    ver_p.add_argument("project", type=Path, help="待验证 .eprj3 路径")
+    ver_p.add_argument("--hil", choices=["ut61eplus", "scpi", "both", "replay"], default="replay", help="仪表采集后端")
+    ver_p.add_argument("--fixture", type=Path, default=None, help="Replay 模式下的真实录制数据包 JSON")
+
+    opt_p = sub.add_parser("optimize", help="结合 HIL 实测数据反推故障高亮或自动改版优化 .eprj3")
+    opt_p.add_argument("project", type=Path, help="目标 .eprj3 路径")
+    opt_p.add_argument("--hil-report", type=Path, required=True, help="verify 生成的实测报告 JSON")
+    opt_p.add_argument("--auto-verify", action="store_true", help="改版后自动重跑 ERC/DRC 并在新增违例时回滚")
+
+    bench_p = sub.add_parser("bench", help="在同一测试集上横向验证 10+ 家大模型厂商兼容性")
+    bench_p.add_argument("--providers", default="all", help="逗号分隔的厂商列表，或 all")
+
+    return parser
+
+
+def cmd_doctor(cli_path: str | None) -> int:
+    detection = detect_lceda_cli(cli_path)
+    report: dict[str, object] = {
+        "circuitpkg_version": __version__,
+        "cli_detected": detection.found,
+        "cli_executable": detection.executable,
+        "cli_edition": detection.edition,
+    }
+    if not detection.found:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 1
+
+    client = EasyEdaCliClient(detection.executable)
+    res = client.doctor()
+    mode_res = client.mode_query()
+    report["doctor_ok"] = res.ok
+    report["doctor_value"] = res.value
+    report["mode"] = mode_res.value if mode_res.ok else None
+    if res.error:
+        report["doctor_error"] = res.error
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if res.ok else 2
+
+
+def cmd_inspect(project: Path, validate: bool, cli_path: str | None) -> int:
+    ir = parse_eprj3(project)
+    out = ir.summary()
+    if validate:
+        client = EasyEdaCliClient(cli_path)
+        validations: dict[str, object] = {}
+        for f in [*ir.schematic_files, *ir.pcb_files]:
+            vres = client.format_validate(f, lenient=True)
+            validations[Path(f).name] = {
+                "ok": vres.ok,
+                "error": vres.error,
+                "summary": (vres.value.get("summary") if isinstance(vres.value, dict) else vres.value),
+            }
+        out["format_validation"] = validations
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "doctor":
+        return cmd_doctor(args.cli_path)
+    if args.command == "inspect":
+        return cmd_inspect(args.project, args.validate, args.cli_path)
+
+    print(
+        f"[CircuitPkg v{__version__}] `{args.command}` 命令骨架已就绪，将在对应开发阶段落地核心实现。",
+        file=sys.stderr,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

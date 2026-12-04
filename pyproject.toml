@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "circuitpkg"
+version = "0.1.0"
+description = "Parametric open-source hardware module transplantation and real-instrument HIL closed-loop optimization AI Agent for EasyEDA Pro (JLCEDA)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+hil = [
+    "pyvisa>=1.14",
+    "hidapi>=0.14",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+circuitpkg = "circuitpkg.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
