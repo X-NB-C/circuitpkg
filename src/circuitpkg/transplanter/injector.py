@@ -119,26 +119,38 @@ for (const item of args.components) {
 
   const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(primId);
   let wiredCount = 0;
-  if (Array.isArray(pins)) {
-    for (const pin of pins) {
-      const pinNum = String(pin.getState_PinNumber ? pin.getState_PinNumber() : (pin.pinNumber || ''));
-      const targetNet = item.remapped_nets[pinNum];
+  if (Array.isArray(pins) && pins.length > 0) {
+    // Compute pin centroid so every wire stub extends strictly OUTWARD away from the component body
+    const pinCoords = pins.map(pin => ({
+      pin,
+      pinNum: String(pin.getState_PinNumber ? pin.getState_PinNumber() : (pin.pinNumber || '')),
+      px: Number(pin.getState_X ? pin.getState_X() : pin.x),
+      py: Number(pin.getState_Y ? pin.getState_Y() : pin.y),
+    }));
+    const cx = pinCoords.reduce((acc, p) => acc + p.px, 0) / pinCoords.length;
+    const cy = pinCoords.reduce((acc, p) => acc + p.py, 0) / pinCoords.length;
+
+    for (const p of pinCoords) {
+      const targetNet = item.remapped_nets[p.pinNum];
       if (!targetNet) continue;
-      const px = pin.getState_X ? pin.getState_X() : pin.x;
-      const py = pin.getState_Y ? pin.getState_Y() : pin.y;
-      const rot = pin.getState_Rotation ? pin.getState_Rotation() : (pin.rotation || 0);
-      // Extend short orthogonal 20-unit stub outward along pin direction and tag with net name
-      let dx = -20, dy = 0;
-      const rNorm = ((rot % 360) + 360) % 360;
-      if (rNorm === 0) { dx = -20; dy = 0; }
-      else if (rNorm === 180) { dx = 20; dy = 0; }
-      else if (rNorm === 90) { dx = 0; dy = -20; }
-      else if (rNorm === 270) { dx = 0; dy = 20; }
+      const vx = p.px - cx;
+      const vy = p.py - cy;
+      let dx = 0, dy = 0;
+      if (Math.abs(vx) >= Math.abs(vy)) {
+        dx = vx >= 0 ? 25 : -25;
+      } else {
+        dy = vy >= 0 ? 25 : -25;
+      }
+      const ex = p.px + dx;
+      const ey = p.py + dy;
       try {
-        await eda.sch_PrimitiveWire.create([px, py, px + dx, py + dy], targetNet);
+        await eda.sch_PrimitiveWire.create([p.px, p.py, ex, ey], targetNet);
+        if (eda.sch_PrimitiveAttribute && eda.sch_PrimitiveAttribute.createNetLabel) {
+          await eda.sch_PrimitiveAttribute.createNetLabel(ex, ey, targetNet);
+        }
         wiredCount += 1;
       } catch (we) {
-        wireResults.push({ designator: item.new_designator, pin: pinNum, net: targetNet, err: String(we) });
+        wireResults.push({ designator: item.new_designator, pin: p.pinNum, net: targetNet, err: String(we) });
       }
     }
   }
@@ -382,13 +394,37 @@ def execute_transplant(
         if session_id:
             client.close_session(session_id, destroy=True)
 
-    # 4. Post-write verification gate (`format validate` + no new schematic DRC errors)
+    # 4. Post-write verification gate (`format validate` + no new schematic DRC errors + pin-by-pin netlist equivalence)
     gate_failed_reason: str | None = None
+    netlist_mismatches: list[dict[str, Any]] = []
     if verify:
         if baseline_errors is not None and after_errors is not None and after_errors > baseline_errors:
             gate_failed_reason = f"原理图新增 DRC 错误（写入前 {baseline_errors} → 写入后 {after_errors}），已自动回滚快照。"
 
         updated_ir = parse_eprj3(eprj3_file)
+        # Verify 100% pin-by-pin net equivalence on PCB readback when PCB sync ran
+        if sync_pcb and pcb_res_val and not pcb_res_val.get("skipped"):
+            for spec in plan.components:
+                comp = updated_ir.components.get(spec.new_designator)
+                if not comp:
+                    netlist_mismatches.append({"designator": spec.new_designator, "error": "COMPONENT_MISSING"})
+                    continue
+                for pin_num, expected_net in spec.remapped_nets.items():
+                    actual_net = comp.nets.get(pin_num)
+                    if actual_net != expected_net:
+                        netlist_mismatches.append(
+                            {
+                                "designator": spec.new_designator,
+                                "pin": pin_num,
+                                "expected": expected_net,
+                                "actual": actual_net,
+                            }
+                        )
+            if netlist_mismatches and gate_failed_reason is None:
+                gate_failed_reason = (
+                    f"网表逐脚核验失败（{len(netlist_mismatches)} 处不一致，例如 {netlist_mismatches[0]}），已自动回滚快照。"
+                )
+
         for src_file in [*updated_ir.schematic_files, *updated_ir.pcb_files]:
             vres = client.format_validate(src_file, lenient=True)
             fmt_results[Path(src_file).name] = {
