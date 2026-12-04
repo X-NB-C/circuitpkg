@@ -13,7 +13,8 @@ from circuitpkg.cli_bridge.client import EasyEdaCliClient, detect_lceda_cli
 from circuitpkg.eprj3.parser import parse_eprj3
 from circuitpkg.extractor.packager import build_hwpm_package
 from circuitpkg.extractor.subcircuit import list_modules
-from circuitpkg.transplanter.calc import SafetyBoundError, plan_parametric_recalc
+from circuitpkg.transplanter.calc import SafetyBoundError
+from circuitpkg.transplanter.injector import execute_transplant
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -41,10 +42,15 @@ def build_parser() -> argparse.ArgumentParser:
     ins_p = sub.add_parser("install", help="按新电气规格重算阻容并无损移植 .hwpm 到目标 .eprj3")
     ins_p.add_argument("package", type=Path, help=".hwpm 模块包路径")
     ins_p.add_argument("--into", type=Path, required=True, help="目标 .eprj3 工程路径")
-    ins_p.add_argument("--param", action="append", default=[], help="覆盖参数（如 --param vin=24V --param vout=3.3V）")
+    ins_p.add_argument("--param", action="append", default=[], help="覆盖电气参数（如 --param vin=24V --param vout=3.3V）")
+    ins_p.add_argument("--port", action="append", default=[], help="重映射对外端口网络（如 --port 5V=VIN_5V --port 3V3=AUX_3V3）")
     ins_p.add_argument("--series", choices=["E24", "E96"], default="E96", help="标准阻值系列（默认 E96 1%）")
-    ins_p.add_argument("--dry-run", action="store_true", help="仅预览重算结果与变更计划，不写入磁盘")
-    ins_p.add_argument("--verify", action="store_true", help="写入后通过 lceda-pro 自动复跑 ERC/DRC")
+    ins_p.add_argument("--anchor-x", type=float, default=None, help="PCB 移植落位锚点 X 坐标（mil）")
+    ins_p.add_argument("--anchor-y", type=float, default=None, help="PCB 移植落位锚点 Y 坐标（mil）")
+    ins_p.add_argument("--no-pcb", action="store_true", help="仅写入原理图，跳过 PCB 同步与相对落位")
+    ins_p.add_argument("--headless", action="store_true", help="以隐藏窗口模式运行 lceda-pro 会话")
+    ins_p.add_argument("--dry-run", action="store_true", help="仅预览重算结果、位号/网络重映射与 PCB 坐标，不写入磁盘")
+    ins_p.add_argument("--verify", action="store_true", help="写入后执行 format validate 与 ERC/DRC 门禁（失败自动回滚）")
 
     ver_p = sub.add_parser("verify", help="通过真机仪表（UT61E+ / Tektronix SCPI）或 Replay 录制包采集实测数据")
     ver_p.add_argument("project", type=Path, help="待验证 .eprj3 路径")
@@ -60,6 +66,16 @@ def build_parser() -> argparse.ArgumentParser:
     bench_p.add_argument("--providers", default="all", help="逗号分隔的厂商列表，或 all")
 
     return parser
+
+
+def _parse_kv_list(items: list[str], flag_name: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for kv in items:
+        if "=" not in kv:
+            raise ValueError(f"无效 `{flag_name}` 格式 `{kv}`，应为 `key=value`。")
+        k, v = kv.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
 
 
 def cmd_doctor(cli_path: str | None) -> int:
@@ -118,42 +134,40 @@ def cmd_extract(project: Path, list_only: bool, module: str | None, out_dir: Pat
     return 0
 
 
-def cmd_install(
-    package: Path,
-    into: Path,
-    params: list[str],
-    series: str,
-    dry_run: bool,
-) -> int:
-    manifest_path = package / "manifest.json"
-    if not manifest_path.exists():
-        print(f"错误：未找到有效 .hwpm 模块包 manifest.json: {manifest_path}", file=sys.stderr)
+def cmd_install(args: argparse.Namespace) -> int:
+    try:
+        param_overrides = _parse_kv_list(args.param, "--param")
+        port_overrides = _parse_kv_list(args.port, "--port")
+    except ValueError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
         return 2
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    overrides: dict[str, str] = {}
-    for kv in params:
-        if "=" not in kv:
-            print(f"错误：无效参数格式 `{kv}`，应为 `key=value`（如 `vout=3.3V`）。", file=sys.stderr)
-            return 2
-        k, v = kv.split("=", 1)
-        overrides[k.strip()] = v.strip()
+
+    anchor = (
+        (args.anchor_x, args.anchor_y)
+        if args.anchor_x is not None and args.anchor_y is not None
+        else None
+    )
 
     try:
-        plan = plan_parametric_recalc(manifest, overrides, series=series)
+        result = execute_transplant(
+            package_dir=args.package,
+            target_project=args.into,
+            param_overrides=param_overrides,
+            port_overrides=port_overrides,
+            series=args.series,
+            anchor_mil=anchor,
+            dry_run=args.dry_run,
+            sync_pcb=not args.no_pcb,
+            verify=args.verify or not args.dry_run,
+            cli_path=args.cli_path,
+            headless=args.headless,
+        )
     except SafetyBoundError as exc:
         print(json.dumps({"ok": False, "blocked_by_safety_guard": True, "reason": str(exc)}, ensure_ascii=False, indent=2))
         return 3
 
-    output = {
-        "ok": True,
-        "dry_run": dry_run,
-        "target_project": str(into),
-        "recalc_plan": plan.to_dict(),
-    }
-    if not dry_run:
-        output["note"] = "Sprint 2 将接入 lceda-pro 写入与 ERC/DRC 自动闭环验证；当前已完成安全边界校验与参数重算规划。"
-    print(json.dumps(output, ensure_ascii=False, indent=2))
-    return 0
+    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    return 0 if result.ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -167,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "extract":
         return cmd_extract(args.project, args.list, args.module, args.out)
     if args.command == "install":
-        return cmd_install(args.package, args.into, args.param, args.series, args.dry_run)
+        return cmd_install(args)
 
     print(
         f"[CircuitPkg v{__version__}] `{args.command}` 命令骨架已就绪，将在对应开发阶段落地核心实现。",
