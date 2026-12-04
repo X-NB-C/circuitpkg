@@ -18,6 +18,9 @@ venv/
 secrets/
 *.key
 
+# Internal working notes (kept locally, never pushed to public repo)
+_private_notes/
+
 # Temporary runtime snapshots & local logs
 .circuitpkg_snapshots/
 tmp/
