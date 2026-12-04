@@ -10,6 +10,7 @@ from typing import Any
 class RawRecord:
     line_no: int
     doc_type: str | None
+    doc_uuid: str | None
     record_type: str
     record_id: str | None
     ticket: int | None
@@ -32,6 +33,7 @@ class PcbPlacementIR:
 class ComponentIR:
     designator: str
     sch_id: str | None = None
+    symbol_uuid: str | None = None
     unique_id: str | None = None
     sheet_file: str | None = None
     sch_x: float | None = None
@@ -47,11 +49,15 @@ class ComponentIR:
     description: str | None = None
     add_into_bom: bool = True
     specs: dict[str, str] = field(default_factory=dict)
+    pin_names: dict[str, str] = field(default_factory=dict)  # pin_number -> pin_name
+    sch_pin_nets: dict[str, str] = field(default_factory=dict)  # fallback nets if no PCB
     pcb: PcbPlacementIR | None = None
 
     @property
     def nets(self) -> dict[str, str]:
-        return self.pcb.pad_nets if self.pcb else {}
+        if self.pcb and self.pcb.pad_nets:
+            return self.pcb.pad_nets
+        return self.sch_pin_nets
 
 
 @dataclass(slots=True)
@@ -94,6 +100,7 @@ class CircuitIR:
                     "part_class": c.jlcpcb_part_class,
                     "footprint": c.footprint,
                     "datasheet": c.datasheet,
+                    "pins_known": len(c.pin_names),
                     "nets_count": len(c.nets),
                 }
                 for c in bom_comps

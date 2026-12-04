@@ -1,0 +1,83 @@
+{
+  "origin_designator": "U4",
+  "units": {
+    "mil": true,
+    "mm": true
+  },
+  "bbox_mm": {
+    "min_x_mm": -9.144,
+    "max_x_mm": 5.588,
+    "min_y_mm": -0.508,
+    "max_y_mm": 2.032,
+    "width_mm": 14.732,
+    "height_mm": 2.54
+  },
+  "placements": [
+    {
+      "designator": "U4",
+      "dx_mil": 0.0,
+      "dy_mil": 0.0,
+      "dx_mm": 0.0,
+      "dy_mm": 0.0,
+      "distance_mm": 0.0,
+      "angle": 0.0,
+      "layer_id": 2,
+      "role": "core"
+    },
+    {
+      "designator": "C10",
+      "dx_mil": 120.0,
+      "dy_mil": 80.0,
+      "dx_mm": 3.048,
+      "dy_mm": 2.032,
+      "distance_mm": 3.663,
+      "angle": 0.0,
+      "layer_id": 2,
+      "role": "capacitor"
+    },
+    {
+      "designator": "C11",
+      "dx_mil": 220.0,
+      "dy_mil": 80.0,
+      "dx_mm": 5.588,
+      "dy_mm": 2.032,
+      "distance_mm": 5.946,
+      "angle": 0.0,
+      "layer_id": 2,
+      "role": "capacitor"
+    },
+    {
+      "designator": "C8",
+      "dx_mil": -200.0,
+      "dy_mil": -20.0,
+      "dx_mm": -5.08,
+      "dy_mm": -0.508,
+      "distance_mm": 5.105,
+      "angle": 0.0,
+      "layer_id": 2,
+      "role": "capacitor"
+    },
+    {
+      "designator": "C9",
+      "dx_mil": -100.0,
+      "dy_mil": 80.0,
+      "dx_mm": -2.54,
+      "dy_mm": 2.032,
+      "distance_mm": 3.253,
+      "angle": 0.0,
+      "layer_id": 2,
+      "role": "capacitor"
+    },
+    {
+      "designator": "F1",
+      "dx_mil": -360.0,
+      "dy_mil": -20.0,
+      "dx_mm": -9.144,
+      "dy_mm": -0.508,
+      "distance_mm": 9.158,
+      "angle": 0.0,
+      "layer_id": 2,
+      "role": "fuse"
+    }
+  ]
+}

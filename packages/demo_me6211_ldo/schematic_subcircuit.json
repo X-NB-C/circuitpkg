@@ -1,0 +1,148 @@
+{
+  "core_designator": "U4",
+  "external_ports": [
+    "3V3",
+    "5V",
+    "GND",
+    "VBUS"
+  ],
+  "internal_nets": [],
+  "components": [
+    {
+      "designator": "U4",
+      "value": null,
+      "manufacturer": "MICRONE(南京微盟)",
+      "manufacturer_part": "ME6211C33M5G-N",
+      "lcsc_part": "C82942",
+      "jlcpcb_part_class": "Extended Part",
+      "footprint": "SOT-23-5",
+      "datasheet": "https://item.szlcsc.com/datasheet/ME6211C33M5G-N/84106.html",
+      "specs": {
+        "Voltage - Supply": "6V",
+        "Output Voltage": "3.3V",
+        "Output Current": "500mA",
+        "Power Supply Rejection Ratio (PSRR)": "70dB@(1kHz)",
+        "Voltage Dropout": "120mV@(100mA)",
+        "Operating Temperature": "-40℃~+150℃"
+      },
+      "pin_names": {
+        "1": "VIN",
+        "2": "VSS",
+        "3": "CE",
+        "4": "NC",
+        "5": "VOUT"
+      },
+      "nets": {
+        "1": "5V",
+        "2": "GND",
+        "3": "5V",
+        "5": "3V3"
+      }
+    },
+    {
+      "designator": "C10",
+      "value": "1uF",
+      "manufacturer": "SAMSUNG(三星)",
+      "manufacturer_part": "CL05A105KA5NQNC",
+      "lcsc_part": "C52923",
+      "jlcpcb_part_class": "Basic Part",
+      "footprint": "0402",
+      "datasheet": "https://item.szlcsc.com/datasheet/CL05A105KA5NQNC/53938.html",
+      "specs": {
+        "Tolerance": "±10%"
+      },
+      "pin_names": {
+        "1": "1",
+        "2": "2"
+      },
+      "nets": {
+        "2": "GND",
+        "1": "3V3"
+      }
+    },
+    {
+      "designator": "C11",
+      "value": "10uF",
+      "manufacturer": "SAMSUNG(三星)",
+      "manufacturer_part": "CL10A106KP8NNNC",
+      "lcsc_part": "C19702",
+      "jlcpcb_part_class": "Basic Part",
+      "footprint": "0603",
+      "datasheet": "https://item.szlcsc.com/datasheet/CL10A106KP8NNNC/20411.html",
+      "specs": {
+        "Tolerance": "±10%"
+      },
+      "pin_names": {
+        "1": "1",
+        "2": "2"
+      },
+      "nets": {
+        "2": "GND",
+        "1": "3V3"
+      }
+    },
+    {
+      "designator": "C8",
+      "value": "10uF",
+      "manufacturer": "SAMSUNG(三星)",
+      "manufacturer_part": "CL10A106KP8NNNC",
+      "lcsc_part": "C19702",
+      "jlcpcb_part_class": "Basic Part",
+      "footprint": "0603",
+      "datasheet": "https://item.szlcsc.com/datasheet/CL10A106KP8NNNC/20411.html",
+      "specs": {
+        "Tolerance": "±10%"
+      },
+      "pin_names": {
+        "1": "1",
+        "2": "2"
+      },
+      "nets": {
+        "2": "GND",
+        "1": "5V"
+      }
+    },
+    {
+      "designator": "C9",
+      "value": "1uF",
+      "manufacturer": "SAMSUNG(三星)",
+      "manufacturer_part": "CL05A105KA5NQNC",
+      "lcsc_part": "C52923",
+      "jlcpcb_part_class": "Basic Part",
+      "footprint": "0402",
+      "datasheet": "https://item.szlcsc.com/datasheet/CL05A105KA5NQNC/53938.html",
+      "specs": {
+        "Tolerance": "±10%"
+      },
+      "pin_names": {
+        "1": "1",
+        "2": "2"
+      },
+      "nets": {
+        "2": "GND",
+        "1": "5V"
+      }
+    },
+    {
+      "designator": "F1",
+      "value": null,
+      "manufacturer": "RUILON(瑞隆源)",
+      "manufacturer_part": "SMD0805P075TF",
+      "lcsc_part": "C20979",
+      "jlcpcb_part_class": "Extended Part",
+      "footprint": "0805",
+      "datasheet": "https://item.szlcsc.com/datasheet/SMD0805P075TF/21691.html",
+      "specs": {
+        "Operating Temperature": "-40℃~+85℃"
+      },
+      "pin_names": {
+        "1": "1",
+        "2": "2"
+      },
+      "nets": {
+        "2": "5V",
+        "1": "VBUS"
+      }
+    }
+  ]
+}

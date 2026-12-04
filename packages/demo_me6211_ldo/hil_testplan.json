@@ -1,0 +1,36 @@
+{
+  "module_id": "ldo_regulator_u4_me6211c33m5g-n",
+  "core_designator": "U4",
+  "stage1_cold_check": "上电前先用 UT61E+ 电阻/蜂鸣档测量 5V 与 3V3 对 GND 阻值，确认无对地短路（>20Ω）。",
+  "dmm_checks": [
+    {
+      "instrument": "ut61eplus",
+      "mode": "DCV",
+      "net": "5V",
+      "reference": "GND",
+      "expected_v": 5.0,
+      "tolerance_pct": 5.0,
+      "pre_power_resistance_min_ohms": 20.0
+    },
+    {
+      "instrument": "ut61eplus",
+      "mode": "DCV",
+      "net": "3V3",
+      "reference": "GND",
+      "expected_v": 3.3,
+      "tolerance_pct": 3.0,
+      "pre_power_resistance_min_ohms": 20.0
+    }
+  ],
+  "scope_checks": [
+    {
+      "instrument": "scpi_scope",
+      "coupling": "AC",
+      "net": "3V3",
+      "reference": "GND",
+      "metric": "ripple_vpp_mv",
+      "max_allowed_mv": 20.0,
+      "bandwidth_limit_mhz": 20
+    }
+  ]
+}

@@ -5,11 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 from circuitpkg import __version__
 from circuitpkg.cli_bridge.client import EasyEdaCliClient, detect_lceda_cli
 from circuitpkg.eprj3.parser import parse_eprj3
+from circuitpkg.extractor.packager import build_hwpm_package
+from circuitpkg.extractor.subcircuit import list_modules
+from circuitpkg.transplanter.calc import SafetyBoundError, plan_parametric_recalc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -30,13 +34,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     ext_p = sub.add_parser("extract", help="从开源 .eprj3 中挖掘子模块并反推设计公式（生成 .hwpm）")
     ext_p.add_argument("project", type=Path, help="源开源 .eprj3 路径")
-    ext_p.add_argument("--module", required=True, help="目标提取子模块名称或关键字")
-    ext_p.add_argument("--out", type=Path, required=True, help="输出 .hwpm 模块包目录")
+    ext_p.add_argument("--list", action="store_true", help="列出该工程中所有可提取的功能子模块候选")
+    ext_p.add_argument("--module", default=None, help="目标提取子模块位号或关键字（如 U4 / buck / ldo）")
+    ext_p.add_argument("--out", type=Path, default=None, help="输出 .hwpm 模块包目录")
 
     ins_p = sub.add_parser("install", help="按新电气规格重算阻容并无损移植 .hwpm 到目标 .eprj3")
     ins_p.add_argument("package", type=Path, help=".hwpm 模块包路径")
     ins_p.add_argument("--into", type=Path, required=True, help="目标 .eprj3 工程路径")
     ins_p.add_argument("--param", action="append", default=[], help="覆盖参数（如 --param vin=24V --param vout=3.3V）")
+    ins_p.add_argument("--series", choices=["E24", "E96"], default="E96", help="标准阻值系列（默认 E96 1%）")
     ins_p.add_argument("--dry-run", action="store_true", help="仅预览重算结果与变更计划，不写入磁盘")
     ins_p.add_argument("--verify", action="store_true", help="写入后通过 lceda-pro 自动复跑 ERC/DRC")
 
@@ -98,6 +104,58 @@ def cmd_inspect(project: Path, validate: bool, cli_path: str | None) -> int:
     return 0
 
 
+def cmd_extract(project: Path, list_only: bool, module: str | None, out_dir: Path | None) -> int:
+    ir = parse_eprj3(project)
+    if list_only or not module:
+        cands = [asdict(c) for c in list_modules(ir)]
+        print(json.dumps({"project": ir.project_name, "modules": cands}, ensure_ascii=False, indent=2))
+        return 0
+    if not out_dir:
+        print("错误：提取模块时请通过 `--out <目录>` 指定输出 `.hwpm` 目录。", file=sys.stderr)
+        return 2
+    result = build_hwpm_package(ir, module, out_dir)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_install(
+    package: Path,
+    into: Path,
+    params: list[str],
+    series: str,
+    dry_run: bool,
+) -> int:
+    manifest_path = package / "manifest.json"
+    if not manifest_path.exists():
+        print(f"错误：未找到有效 .hwpm 模块包 manifest.json: {manifest_path}", file=sys.stderr)
+        return 2
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    overrides: dict[str, str] = {}
+    for kv in params:
+        if "=" not in kv:
+            print(f"错误：无效参数格式 `{kv}`，应为 `key=value`（如 `vout=3.3V`）。", file=sys.stderr)
+            return 2
+        k, v = kv.split("=", 1)
+        overrides[k.strip()] = v.strip()
+
+    try:
+        plan = plan_parametric_recalc(manifest, overrides, series=series)
+    except SafetyBoundError as exc:
+        print(json.dumps({"ok": False, "blocked_by_safety_guard": True, "reason": str(exc)}, ensure_ascii=False, indent=2))
+        return 3
+
+    output = {
+        "ok": True,
+        "dry_run": dry_run,
+        "target_project": str(into),
+        "recalc_plan": plan.to_dict(),
+    }
+    if not dry_run:
+        output["note"] = "Sprint 2 将接入 lceda-pro 写入与 ERC/DRC 自动闭环验证；当前已完成安全边界校验与参数重算规划。"
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -106,6 +164,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_doctor(args.cli_path)
     if args.command == "inspect":
         return cmd_inspect(args.project, args.validate, args.cli_path)
+    if args.command == "extract":
+        return cmd_extract(args.project, args.list, args.module, args.out)
+    if args.command == "install":
+        return cmd_install(args.package, args.into, args.param, args.series, args.dry_run)
 
     print(
         f"[CircuitPkg v{__version__}] `{args.command}` 命令骨架已就绪，将在对应开发阶段落地核心实现。",

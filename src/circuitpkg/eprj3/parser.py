@@ -32,6 +32,8 @@ _SPEC_KEYS = {
     "Current Rating",
     "Tolerance",
     "Power(Watts)",
+    "Switching Frequency",
+    "Reference Voltage",
 }
 
 _GROUND_PATTERNS = re.compile(r"^(A?D?P?GND\d*|VSS\d*|PGND\d*|AGND\d*|DGND\d*|COM|0V)$", re.IGNORECASE)
@@ -45,6 +47,7 @@ _POWER_KEYWORDS = re.compile(r"^(VBUS|VIN|VCC|VDD|VDDA|VBAT|VSYS|VOUT|VREG|PWR|\
 def iter_records(file_path: Path) -> Iterator[RawRecord]:
     """Stream pipe-delimited EasyEDA Pro `.esch2` / `.epcb2` / `.epan2` records."""
     cur_doc: str | None = None
+    cur_uuid: str | None = None
     text = file_path.read_text(encoding="utf-8", errors="replace")
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
@@ -70,10 +73,12 @@ def iter_records(file_path: Path) -> Iterator[RawRecord]:
         rec_type = str(head.get("type", ""))
         if rec_type == "DOCHEAD" and payload:
             cur_doc = payload.get("docType")
+            cur_uuid = payload.get("uuid")
 
         yield RawRecord(
             line_no=line_no,
             doc_type=cur_doc,
+            doc_uuid=cur_uuid,
             record_type=rec_type,
             record_id=head.get("id"),
             ticket=head.get("ticket"),
@@ -112,33 +117,62 @@ def parse_eprj3(path: str | Path) -> CircuitIR:
         pcb_files=pcb_files,
     )
 
-    # Guardrail warning for non-ASCII / spaces in path per official cli-for-ai.md
     if not str(project_root).isascii() or " " in str(project_root):
         ir.warnings.append(
             f"工程路径包含中文或空格（{project_root}），`lceda-pro` CLI 写入操作建议移至纯英文无空格短路径。"
         )
 
     by_unique_id: dict[str, ComponentIR] = {}
+    symbol_pins: dict[str, dict[str, str]] = {}
 
     for sf in sch_files:
-        _parse_schematic_file(Path(sf), ir, by_unique_id)
+        _parse_schematic_file(Path(sf), ir, by_unique_id, symbol_pins)
 
     for pf in pcb_files:
-        _parse_pcb_file(Path(pf), ir, by_unique_id)
+        _parse_pcb_file(Path(pf), ir, by_unique_id, symbol_pins)
+
+    # Backfill pin names for all components using collected SYMBOL documents
+    for comp in ir.components.values():
+        if comp.symbol_uuid and comp.symbol_uuid in symbol_pins and not comp.pin_names:
+            comp.pin_names = dict(symbol_pins[comp.symbol_uuid])
 
     ir.power_rails = _detect_power_rails(ir.nets)
     return ir
+
+
+def _collect_symbol_pins(records: list[RawRecord], symbol_pins: dict[str, dict[str, str]]) -> None:
+    """Extract `{pin_number: pin_name}` maps from embedded `SYMBOL` sub-documents."""
+    pin_attrs: dict[tuple[str, str], dict[str, str]] = {}
+    for rec in records:
+        if rec.doc_type != "SYMBOL" or not rec.doc_uuid or rec.is_tombstone or not rec.payload:
+            continue
+        if rec.record_type == "ATTR":
+            pid = rec.payload.get("parentId")
+            key = rec.payload.get("key")
+            val = rec.payload.get("value")
+            if pid and key in ("Pin Name", "Pin Number") and val is not None:
+                pin_attrs.setdefault((rec.doc_uuid, str(pid)), {})[str(key)] = str(val).strip()
+
+    for (sym_uuid, _pin_id), kv in pin_attrs.items():
+        pnum = kv.get("Pin Number")
+        pname = kv.get("Pin Name")
+        if pnum and pname:
+            symbol_pins.setdefault(sym_uuid, {})[pnum] = pname
 
 
 def _parse_schematic_file(
     esch_path: Path,
     ir: CircuitIR,
     by_unique_id: dict[str, ComponentIR],
+    symbol_pins: dict[str, dict[str, str]],
 ) -> None:
+    records = list(iter_records(esch_path))
+    _collect_symbol_pins(records, symbol_pins)
+
     raw_comps: dict[str, dict[str, Any]] = {}
     comp_attrs: dict[str, dict[str, Any]] = {}
 
-    for rec in iter_records(esch_path):
+    for rec in records:
         if rec.doc_type != "SCH_PAGE" or rec.is_tombstone or not rec.payload:
             continue
         if rec.record_type == "COMPONENT" and rec.record_id:
@@ -154,18 +188,24 @@ def _parse_schematic_file(
         designator = str(attrs.get("Designator") or "").strip()
         if not designator:
             continue
-        # Skip drawing frame symbols (A4 sheet borders)
         dev_name_raw = str((payload.get("attrs") or {}).get("DeviceName") or "")
         if "Drawing-Symbol" in dev_name_raw or designator.startswith("Drawing"):
             continue
 
         add_bom = str(attrs.get("Add into BOM") or "yes").lower() != "no"
         specs = {k: str(v) for k, v in attrs.items() if k in _SPEC_KEYS and v not in (None, "", "-")}
+        sym_uuid = _clean_str(attrs.get("Symbol"))
 
-        value = _clean_str(attrs.get("Value")) or _clean_str(attrs.get("Resistance")) or _clean_str(attrs.get("Capacitance"))
+        value = (
+            _clean_str(attrs.get("Value"))
+            or _clean_str(attrs.get("Resistance"))
+            or _clean_str(attrs.get("Capacitance"))
+            or _clean_str(attrs.get("Inductance"))
+        )
         comp = ComponentIR(
             designator=designator,
             sch_id=cid,
+            symbol_uuid=sym_uuid,
             unique_id=_clean_str(attrs.get("Unique ID")),
             sheet_file=str(esch_path),
             sch_x=_to_float(payload.get("x")),
@@ -181,14 +221,17 @@ def _parse_schematic_file(
             description=_clean_str(attrs.get("LCSC Part Name")) or _clean_str(attrs.get("Description")),
             add_into_bom=add_bom,
             specs=specs,
+            pin_names=dict(symbol_pins.get(sym_uuid, {})) if sym_uuid else {},
         )
 
-        # Merge multi-part schematic components cleanly by designator
         if designator in ir.components:
             existing = ir.components[designator]
             if not existing.lcsc_part and comp.lcsc_part:
                 existing.lcsc_part = comp.lcsc_part
+            if not existing.symbol_uuid and comp.symbol_uuid:
+                existing.symbol_uuid = comp.symbol_uuid
             existing.specs.update(comp.specs)
+            existing.pin_names.update(comp.pin_names)
         else:
             ir.components[designator] = comp
             if comp.unique_id:
@@ -199,12 +242,16 @@ def _parse_pcb_file(
     epcb_path: Path,
     ir: CircuitIR,
     by_unique_id: dict[str, ComponentIR],
+    symbol_pins: dict[str, dict[str, str]],
 ) -> None:
+    records = list(iter_records(epcb_path))
+    _collect_symbol_pins(records, symbol_pins)
+
     pcb_comps: dict[str, dict[str, Any]] = {}
     pcb_attrs: dict[str, dict[str, Any]] = {}
     pad_nets: dict[str, dict[str, str]] = {}
 
-    for rec in iter_records(epcb_path):
+    for rec in records:
         if rec.doc_type != "PCB" or rec.is_tombstone or not rec.payload:
             continue
         if rec.record_type == "COMPONENT" and rec.record_id:

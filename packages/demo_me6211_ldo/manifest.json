@@ -1,0 +1,36 @@
+{
+  "schema_version": "0.1.0",
+  "package_format": "hwpm",
+  "module_id": "ldo_regulator_u4_me6211c33m5g-n",
+  "module_type": "ldo_regulator",
+  "source_project": "提示符徽章_V2",
+  "core_designator": "U4",
+  "core_mpn": "ME6211C33M5G-N",
+  "created_at": "2026-12-04T07:08:05.614877+00:00",
+  "component_count": 6,
+  "external_ports": [
+    "3V3",
+    "5V",
+    "GND",
+    "VBUS"
+  ],
+  "internal_nets": [],
+  "electrical_bounds": {
+    "vin_net": "5V",
+    "vin_actual_v": 5.0,
+    "vin_max_v": 6.0,
+    "vout_net": "3V3",
+    "vout_actual_v": 3.3,
+    "iout_max_a": 0.5,
+    "vdropout_v": 0.12,
+    "operating_temp": "-40℃~+150℃"
+  },
+  "tunable_parameters": [],
+  "cost_notes": [
+    "模块内包含 2 颗立创扩展库物料（可能产生 SMT 换料费）：U4 (ME6211C33M5G-N / C82942), F1 (SMD0805P075TF / C20979)"
+  ],
+  "verification": {
+    "status": "unverified_source_extract",
+    "badge": null
+  }
+}
